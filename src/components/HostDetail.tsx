@@ -1,0 +1,199 @@
+"use client";
+
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
+import { Badge } from "@/components/ui/Badge";
+import { Separator } from "@/components/ui/Separator";
+import { ScrollArea } from "@/components/ui/ScrollArea";
+import { cn } from "@/lib/utils";
+import { HostState } from "@/types";
+import { getPortServiceName, truncateBanner } from "@/lib/utils";
+
+interface HostDetailProps {
+  host: HostState | null;
+}
+
+export function HostDetail({ host }: HostDetailProps) {
+  if (!host) {
+    return (
+      <Card className="flex-1 flex flex-col">
+        <CardContent className="flex-1 flex items-center justify-center p-8">
+          <div className="text-center">
+            <svg className="mx-auto h-12 w-12 text-muted-foreground/50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+            </svg>
+            <h3 className="mt-4 text-lg font-medium">Select a host</h3>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Click on a host in the list to view detailed port and service information
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+  
+  const { ip, info, status, lastSeen, previousInfo } = host;
+  const ports = info.open_ports;
+  const services = info.services;
+  
+  return (
+    <Card className="flex-1 flex flex-col">
+      <CardHeader className="pb-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <span className="font-mono text-xl">{ip}</span>
+              <Badge variant={getStatusBadgeVariant(status)} className={cn("text-xs", getStatusColor(status))}>
+                {status.charAt(0).toUpperCase() + status.slice(1)}
+              </Badge>
+            </CardTitle>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Last seen: {new Date(lastSeen).toLocaleString()}
+              {previousInfo && (
+                <>
+                  {' | '}
+                  Previous scan: {Object.keys(previousInfo.services).length} ports
+                </>
+              )}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge variant="outline" className="font-mono">
+              {ports.length} Open Port{ports.length !== 1 ? 's' : ''}
+            </Badge>
+          </div>
+        </div>
+      </CardHeader>
+      
+      <CardContent className="flex-1 p-0">
+        <ScrollArea className="flex-1 p-4">
+          <div className="space-y-6">
+            {ports.length === 0 ? (
+              <div className="text-center py-8 text-muted-foreground">
+                <svg className="mx-auto h-8 w-8 mb-2 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                </svg>
+                <p>No open ports detected</p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {ports.map((port) => {
+                  const banner = services[port.toString()] || 'No banner captured';
+                  const serviceName = getPortServiceName(port);
+                  
+                  return (
+                    <div
+                      key={port}
+                      className={cn(
+                        "rounded-lg border p-4 transition-all",
+                        "bg-card border-border",
+                        "hover:bg-card\/75"
+                      )}
+                    >
+                      <div className="flex items-start justify-between gap-4">
+                        <div className="flex items-center gap-3 flex-1 min-w-0">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10">
+                            <Badge variant="secondary" className="font-mono text-sm">
+                              {port}
+                            </Badge>
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="font-medium">{serviceName}</span>
+                              <Badge variant="outline" className="text-xs">
+                                TCP
+                              </Badge>
+                            </div>
+                            <p className="mt-1 text-sm text-muted-foreground font-mono">
+                              {truncateBanner(banner, 100)}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          className="shrink-0 text-muted-foreground hover:text-foreground transition-colors"
+                          onClick={() => navigator.clipboard.writeText(banner)}
+                          title="Copy banner"
+                        >
+                          <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                          </svg>
+                        </button>
+                      </div>
+                      
+                      {banner !== 'No banner captured' && banner !== 'Connected (No structural banner returned)' && banner !== 'Connected (Probe response timeout)' && (
+                        <div className="mt-3 rounded bg-secondary/50 p-3 border border-border">
+                          <div className="flex items-center justify-between mb-2">
+                            <span className="text-xs font-medium text-muted-foreground">Raw Banner</span>
+                            <button
+                              className="text-xs text-primary hover:underline"
+                              onClick={() => navigator.clipboard.writeText(banner)}
+                            >
+                              Copy
+                            </button>
+                          </div>
+                          <pre className="text-xs font-mono text-muted-foreground whitespace-pre-wrap break-words max-h-32 overflow-auto">
+                            {banner}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            
+            {previousInfo && (
+              <div className="pt-4 border-t border-border">
+                <h4 className="text-sm font-medium text-muted-foreground mb-3">Changes from previous scan</h4>
+                <div className="space-y-2 text-sm">
+                  {ports.filter(p => !previousInfo.open_ports.includes(p)).map(port => (
+                    <div key={port} className="flex items-center gap-2 text-emerald-400">
+                      <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>
+                      <span>Port {port} opened ({getPortServiceName(port)})</span>
+                    </div>
+                  ))}
+                  {previousInfo.open_ports.filter(p => !ports.includes(p)).map(port => (
+                    <div key={port} className="flex items-center gap-2 text-red-400">
+                      <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+                      <span>Port {port} closed ({getPortServiceName(port)})</span>
+                    </div>
+                  ))}
+                  {ports.filter(p => previousInfo.open_ports.includes(p) && services[p.toString()] !== previousInfo.services[p.toString()]).map(port => (
+                    <div key={port} className="flex items-center gap-2 text-amber-400">
+                      <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
+                      <span>Banner changed on port {port}</span>
+                    </div>
+                  ))}
+                  {ports.length === previousInfo.open_ports.length && 
+                   ports.every(p => previousInfo.open_ports.includes(p)) &&
+                   ports.every(p => services[p.toString()] === previousInfo.services[p.toString()]) && (
+                    <p className="text-muted-foreground">No changes detected</p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </ScrollArea>
+      </CardContent>
+    </Card>
+  );
+}
+
+function getStatusBadgeVariant(status: string): 'default' | 'secondary' | 'destructive' | 'outline' {
+  switch (status) {
+    case 'added': return 'default';
+    case 'modified': return 'secondary';
+    case 'unchanged': return 'outline';
+    case 'removed': return 'destructive';
+    default: return 'outline';
+  }
+}
+
+function getStatusColor(status: string): string {
+  switch (status) {
+    case 'added': return 'text-emerald-400';
+    case 'modified': return 'text-amber-400';
+    case 'unchanged': return 'text-muted-foreground';
+    case 'removed': return 'text-red-400';
+    default: return 'text-muted-foreground';
+  }
+}
