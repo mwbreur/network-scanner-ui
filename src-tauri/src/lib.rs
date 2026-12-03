@@ -179,23 +179,27 @@ async fn start_scan(
     while !tasks.is_empty() {
         tokio::select! {
             result = tasks.join_next() => {
-                if let Some(Ok((ip, host_result))) = result {
-                    completed += 1;
-                    if let Some((_, host_info)) = host_result {
-                        current_state.insert(ip.clone(), host_info);
-                    }
+                match result {
+                    Some(Ok((ip, host_result))) => {
+                        completed += 1;
+                        if let Some((_, host_info)) = host_result {
+                            current_state.insert(ip.clone(), host_info);
+                        }
 
-                    let progress = ScanProgress {
-                        current: completed,
-                        total: total_hosts,
-                        current_ip: ip,
-                        is_scanning: true,
-                        start_time,
-                        end_time: None,
-                    };
-                    let _ = app.emit("scan-progress", progress);
-                } else if result.is_some() {
-                    completed += 1;
+                        let progress = ScanProgress {
+                            current: completed,
+                            total: total_hosts,
+                            current_ip: ip,
+                            is_scanning: true,
+                            start_time,
+                            end_time: None,
+                        };
+                        let _ = app.emit("scan-progress", progress);
+                    }
+                    Some(Err(_)) => {
+                        completed += 1;
+                    }
+                    None => {}
                 }
             }
             _ = tokio::time::sleep(Duration::from_millis(50)) => {
