@@ -132,76 +132,113 @@ async fn start_scan(
     state: State<'_, ScanStateMutex>,
 ) -> Result<ScanResult, String> {
     let mut scan_state = state.lock().map_err(|e| e.to_string())?;
-    
+
     if scan_state.is_scanning {
         return Err("Scan already in progress".to_string());
     }
-    
+
     scan_state.is_scanning = true;
     scan_state.should_stop = false;
     drop(scan_state);
 
     let local_ip = match get_local_ip() {
         Some(ip) => ip,
-        None => return Err("Could not identify local network adapter".to_string()),
+        None => {
+            if let Ok(mut scan_state) = state.lock() {
+                scan_state.is_scanning = false;
+                scan_state.should_stop = false;
+            }
+            return Err("Could not identify local network adapter".to_string());
+        }
     };
 
     let octets = local_ip.octets();
     let subnet = format!("{}.{}.{}.0/24", octets[0], octets[1], octets[2]);
     let start_time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
+        .map_err(|e| e.to_string())?
         .as_millis() as u64;
 
-    let mut tasks = vec![];
+    let mut tasks = tokio::task::JoinSet::new();
     for i in 1..=254 {
-        if i == octets[3] { continue; }
+        if i == octets[3] {
+            continue;
+        }
         let target_ip = Ipv4Addr::new(octets[0], octets[1], octets[2], i);
-        tasks.push(tokio::spawn(scan_host(target_ip)));
+        tasks.spawn(async move {
+            let result = scan_host(target_ip).await;
+            (target_ip.to_string(), result)
+        });
     }
 
     let total_hosts = tasks.len();
+    let mut completed = 0usize;
     let mut current_state: HashMap<String, HostInfo> = HashMap::new();
-    let results = futures::future::join_all(tasks).await;
+    let mut stopped = false;
 
-    for (idx, res) in results.into_iter().enumerate() {
-        let scan_state = state.lock().map_err(|e| e.to_string())?;
-        if scan_state.should_stop {
-            break;
+    while !tasks.is_empty() {
+        tokio::select! {
+            result = tasks.join_next() => {
+                if let Some(Ok((ip, host_result))) = result {
+                    completed += 1;
+                    if let Some((_, host_info)) = host_result {
+                        current_state.insert(ip.clone(), host_info);
+                    }
+
+                    let progress = ScanProgress {
+                        current: completed,
+                        total: total_hosts,
+                        current_ip: ip,
+                        is_scanning: true,
+                        start_time,
+                        end_time: None,
+                    };
+                    let _ = app.emit("scan-progress", progress);
+                } else if result.is_some() {
+                    completed += 1;
+                }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                let should_stop = state.lock()
+                    .map(|scan_state| scan_state.should_stop)
+                    .unwrap_or(true);
+                if should_stop {
+                    stopped = true;
+                    tasks.abort_all();
+                    while tasks.join_next().await.is_some() {}
+                    break;
+                }
+            }
         }
-        drop(scan_state);
-
-        if let Ok(Some((ip, host_info))) = res {
-            current_state.insert(ip.clone(), host_info);
-        }
-
-        // Emit progress
-        let progress = ScanProgress {
-            current: idx + 1,
-            total: total_hosts,
-            current_ip: format!("{}.{}.{}.{}", octets[0], octets[1], octets[2], idx + 1),
-            is_scanning: true,
-            start_time,
-            end_time: None,
-        };
-        let _ = app.emit("scan-progress", progress);
     }
 
     let scan_time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
+        .map_err(|e| e.to_string())?
         .as_millis() as u64 - start_time;
 
-    // Save state
-    let updated_json = serde_json::to_string_pretty(&current_state)
-        .map_err(|e| e.to_string())?;
-    std::fs::write(STATE_FILE, updated_json).map_err(|e| e.to_string())?;
+    let updated_json = match serde_json::to_string_pretty(&current_state) {
+        Ok(json) => json,
+        Err(error) => {
+            if let Ok(mut scan_state) = state.lock() {
+                scan_state.is_scanning = false;
+                scan_state.should_stop = false;
+            }
+            return Err(error.to_string());
+        }
+    };
+    if let Err(error) = std::fs::write(STATE_FILE, updated_json) {
+        if let Ok(mut scan_state) = state.lock() {
+            scan_state.is_scanning = false;
+            scan_state.should_stop = false;
+        }
+        return Err(error.to_string());
+    }
 
-    // Final progress
     let final_progress = ScanProgress {
-        current: total_hosts,
+        current: completed,
         total: total_hosts,
-        current_ip: "Complete".to_string(),
+        current_ip: if stopped { "Stopped" } else { "Complete" }.to_string(),
         is_scanning: false,
         start_time,
         end_time: Some(start_time + scan_time),
@@ -210,12 +247,13 @@ async fn start_scan(
 
     let mut scan_state = state.lock().map_err(|e| e.to_string())?;
     scan_state.is_scanning = false;
+    scan_state.should_stop = false;
     drop(scan_state);
 
     Ok(ScanResult {
         hosts: current_state,
         scan_time,
-        total_scanned: total_hosts,
+        total_scanned: completed,
         subnet,
         local_ip: local_ip.to_string(),
     })
