@@ -6,6 +6,18 @@ possible, and shows what changed between scans.
 
 Dark/light UI in the spirit of Linear. No cloud component — everything runs locally.
 
+## Live demo
+
+**<https://mwbreur.github.io/network-scanner-ui/>**
+
+Browsers can't open raw TCP sockets, so the web build runs in **demo mode**: a
+simulated scan engine invents a plausible `192.168.1.0/24` network (router, NAS,
+printers, servers, IoT…) and streams progress exactly like the real backend —
+live counter, ETA, working Stop button, and results persisted to `localStorage`
+so the added/modified/removed diffing works across reloads. A "Demo mode" badge
+in the header makes it obvious the data is simulated. The desktop (Tauri) build
+is unaffected: it detects the real backend and scans your actual network.
+
 ## What it actually does
 
 On **Start scan** the backend:
