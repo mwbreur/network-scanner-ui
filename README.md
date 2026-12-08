@@ -14,7 +14,8 @@ On **Start scan** the backend:
    (no packets are sent; this just asks the OS which interface would be used).
 2. Derives the subnet as `<a>.<b>.<c>.0/24` from that address and targets hosts
    `.1`–`.254`, skipping your own IP — **253 hosts**.
-3. Scans each host concurrently (one Tokio task per host) for these ports:
+3. Scans each host concurrently (one Tokio task per host, driven through a
+   `JoinSet`) for these ports:
 
    | Port  | Service |
    |-----:|---------|
@@ -27,14 +28,27 @@ On **Start scan** the backend:
 
 4. For each port: a TCP connect with a **150 ms** timeout. On success it records the
    port as open, then attempts a banner grab with a **250 ms** read timeout.
-5. Ports 80 and 8080 get an HTTP `HEAD /` probe to elicit a response banner. Other
-   ports are passively read — some services (SSH, SMTP) announce themselves on connect.
+5. Ports 80 and 8080 get an HTTP `HEAD /` probe (proper CRLF request) to elicit a
+   banner. Port 443 is connect-probed only — a plaintext request against TLS yields
+   garbage. Other ports are passively read; some services (SSH, SMTP) announce
+   themselves on connect.
 6. Banners are classified into a human-readable service description; unrecognised
    responses fall back to the raw text or a "connected but no banner" placeholder.
 
 Results are written to `network_state.json` and reloaded on next launch, so the app
 can diff against your previous scan and label hosts **added / modified / unchanged /
-removed**. Progress is streamed to the UI over the `scan-progress` Tauri event.
+removed**.
+
+Progress events fire **as each host finishes**, streamed to the UI over the
+`scan-progress` Tauri event, so the bar, elapsed/remaining estimates and per-IP
+readout update live instead of jumping 0→100% at the end.
+
+**Stop scan** sets a cancellation flag that the loop checks every 50 ms; it then
+aborts all remaining tasks (`JoinSet::abort_all`) and reports whatever was found
+up to that point. The busy-state flag is reset on every exit path — including
+errors and clock faults — so a failed or stopped scan can never wedge the app
+into "Scan already in progress". Elapsed time uses a monotonic clock, so system
+clock adjustments mid-scan cannot corrupt the reported duration.
 
 ### Backend commands
 
@@ -96,15 +110,12 @@ Path alias `@/` maps to `src/` — configured in both `tsconfig.json` and
 - **`/24` only.** Larger or multi-subnet networks are not covered.
 - **150 ms connect timeout** is tuned for LAN. Over VPN or Wi-Fi it will produce
   false negatives.
-- **Port 443 is probed with a plaintext TCP read**, so a TLS handshake yields no
-  usable banner.
+- **Stop granularity.** Pending tasks abort immediately, but a host task already
+  mid-probe runs to completion (worst case ~400 ms: connect + banner timeouts).
 - Banner grabbing is best-effort and depends on the service announcing itself.
 
 ## Ideas for improvement
 
-- Stream results as hosts complete instead of waiting for all tasks, so progress is
-  live rather than jumping to 100% at the end.
-- Make **Stop** cancel in-flight work; today it only sets a flag checked between hosts.
 - Write `network_state.json` to the OS app-data directory instead of the working
   directory, which may not be writable in a packaged build.
 - Configurable port ranges and concurrency limit.
