@@ -12,6 +12,7 @@ interface HeaderProps {
   onScan: () => void;
   onStop: () => void;
   isDark: boolean;
+  isDemo?: boolean;
   onThemeToggle: () => void;
   totalHosts: number;
   scannedHosts: number;
@@ -24,6 +25,7 @@ export function Header({
   onScan,
   onStop,
   isDark,
+  isDemo = false,
   onThemeToggle,
   totalHosts,
   scannedHosts,
@@ -47,6 +49,14 @@ export function Header({
               <p className="text-xs text-muted-foreground">
                 Michiel's network scanner. 2026 (copyright)
               </p>
+              {isDemo && (
+                <p className="mt-0.5 inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                  <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  Demo mode — simulated network, no real scanning in browser
+                </p>
+              )}
             </div>
           </div>
           

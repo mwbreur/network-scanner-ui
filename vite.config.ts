@@ -10,6 +10,10 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(() => ({
   plugins: [react(), tailwindcss()],
 
+  // Relative base so the same build works from Tauri's asset protocol and
+  // from GitHub Pages at /network-scanner-ui/ without rebuilds.
+  base: "./",
+
   // Must mirror the "@/*" path alias in tsconfig.json.
   resolve: {
     alias: {

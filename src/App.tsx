@@ -1,15 +1,14 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { getSavedState, startScan as runScan, stopScan as runStopScan, isTauri } from "@/lib/backend";
 import { Header } from "@/components/Header";
 import { HostList } from "@/components/HostList";
 import { HostDetail } from "@/components/HostDetail";
 import { ScanProgressBar } from "@/components/ScanProgressBar";
 import { Separator } from "@/components/ui/Separator";
 import { cn, parseSubnet } from "@/lib/utils";
-import type { HostState, ScanProgress, ScanResult, AppState, HostInfo } from "@/types";
+import type { HostState, AppState, HostInfo } from "@/types";
 
 function App() {
   const [state, setState] = useState<AppState>({
@@ -37,7 +36,7 @@ function App() {
   useEffect(() => {
     const loadSavedState = async () => {
       try {
-        const saved = await invoke<Record<string, HostInfo>>('get_saved_state');
+        const saved = await getSavedState();
         if (saved && Object.keys(saved).length > 0) {
           previousHostsRef.current = saved;
           setState(prev => ({
@@ -82,17 +81,15 @@ function App() {
       selectedHost: null,
     }));
 
-    let unlisten: (() => void) | undefined;
     try {
-      // Listen for progress events emitted by the Rust backend.
-      unlisten = await listen<ScanProgress>('scan-progress', (event) => {
+      // Progress arrives via Tauri events on the desktop, or from the
+      // simulated engine in browser demo mode — same callback either way.
+      const result = await runScan((progress) => {
         setState(prev => ({
           ...prev,
-          scanProgress: event.payload,
+          scanProgress: progress,
         }));
       });
-
-      const result = await invoke<ScanResult>('start_scan');
 
       // This scan becomes the baseline for the next one.
       previousHostsRef.current = result.hosts;
@@ -119,15 +116,12 @@ function App() {
           endTime: Date.now(),
         } : null,
       }));
-    } finally {
-      // Always tear the listener down, including on the error path.
-      unlisten?.();
     }
   }, []);
 
   const stopScan = useCallback(async () => {
     try {
-      await invoke('stop_scan');
+      await runStopScan();
       setState(prev => ({
         ...prev,
         scanStatus: 'idle',
@@ -210,6 +204,7 @@ function App() {
         onScan={startScan}
         onStop={stopScan}
         isDark={theme === 'dark'}
+        isDemo={!isTauri}
         onThemeToggle={toggleTheme}
         totalHosts={totalHosts}
         scannedHosts={scannedHosts}
