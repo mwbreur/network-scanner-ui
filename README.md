@@ -13,8 +13,9 @@ Dark/light UI in the spirit of Linear. No cloud component — everything runs lo
 Browsers can't open raw TCP sockets, so the web build runs in **demo mode**: a
 simulated scan engine invents a plausible `192.168.1.0/24` network (router, NAS,
 printers, servers, IoT…) and streams progress exactly like the real backend —
-live counter, ETA, working Stop button, and results persisted to `localStorage`
-so the added/modified/removed diffing works across reloads. A "Demo mode" badge
+live counter, ETA, working Stop button, simulated hostnames/MACs (including a
+working Wake-on-LAN button), CSV/JSON export, and results persisted to
+`localStorage` so the added/modified/removed diffing works across reloads. A "Demo mode" badge
 in the header makes it obvious the data is simulated. The desktop (Tauri) build
 is unaffected: it detects the real backend and scans your actual network.
 
@@ -25,9 +26,10 @@ On **Start scan** the backend:
 1. Determines your local IPv4 address by opening a UDP socket to `8.8.8.8`
    (no packets are sent; this just asks the OS which interface would be used).
 2. Derives the subnet as `<a>.<b>.<c>.0/24` from that address and targets hosts
-   `.1`–`.254`, skipping your own IP — **253 hosts**.
+   `.1`–`.254`, skipping your own IP — **253 hosts**. Both the subnet and the port
+   list are overridable in **Scan settings** (gear icon, top right); choices persist.
 3. Scans each host concurrently (one Tokio task per host, driven through a
-   `JoinSet`) for these ports:
+   `JoinSet`) for these default ports:
 
    | Port  | Service |
    |-----:|---------|
@@ -46,6 +48,12 @@ On **Start scan** the backend:
    themselves on connect.
 6. Banners are classified into a human-readable service description; unrecognised
    responses fall back to the raw text or a "connected but no banner" placeholder.
+7. **Device intelligence** for every discovered host: MAC address from the kernel
+   ARP table (`/proc/net/arp`), and hostname via `/etc/hosts` then reverse DNS —
+   a hand-rolled PTR query (no extra dependencies) sent to your local resolver,
+   run in parallel with per-host timeouts.
+8. Hosts with a known MAC get a **Wake-on-LAN** button: one click sends a magic
+   packet to the broadcast address.
 
 Results are written to `network_state.json` and reloaded on next launch, so the app
 can diff against your previous scan and label hosts **added / modified / unchanged /
@@ -62,13 +70,24 @@ errors and clock faults — so a failed or stopped scan can never wedge the app
 into "Scan already in progress". Elapsed time uses a monotonic clock, so system
 clock adjustments mid-scan cannot corrupt the reported duration.
 
+### Interface
+
+- **Resizable panels** — drag the divider between host list and detail pane;
+  width persists, double-click resets, arrow keys work when focused. Open port
+  badges wrap onto their own row so nothing is ever clipped.
+- **Export** — CSV or JSON of all discovered hosts (IP, hostname, MAC, status,
+  ports, banners) with one click from the header. Works in demo mode too.
+- **Scan settings** — custom port list and /24 subnet, validated client- and
+  server-side, persisted across sessions.
+
 ### Backend commands
 
 | Command           | Returns                          |
 |-------------------|----------------------------------|
-| `start_scan`      | `ScanResult` (hosts, timing, subnet) |
+| `start_scan`      | `ScanResult` (hosts, timing, subnet); optional `ports` / `subnet` overrides |
 | `stop_scan`       | sets the stop flag               |
 | `get_saved_state` | previously saved host map        |
+| `wake_on_lan`     | sends a WoL magic packet for a MAC address |
 
 ## Development
 
