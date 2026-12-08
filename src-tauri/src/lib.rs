@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 
 const PORTS_TO_SCAN: &[u16] = &[22, 80, 443, 445, 3389, 8080];
 const STATE_FILE: &str = "network_state.json";
@@ -18,6 +18,7 @@ pub struct HostInfo {
 }
 
 #[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct ScanProgress {
     pub current: usize,
     pub total: usize,
@@ -28,20 +29,13 @@ pub struct ScanProgress {
 }
 
 #[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct ScanResult {
     pub hosts: HashMap<String, HostInfo>,
     pub scan_time: u64,
     pub total_scanned: usize,
     pub subnet: String,
     pub local_ip: String,
-}
-
-#[derive(serde::Serialize, Clone, Debug)]
-pub struct HostState {
-    pub ip: String,
-    pub info: HostInfo,
-    pub status: String,
-    pub last_seen: u64,
 }
 
 struct ScanState {
@@ -98,10 +92,11 @@ async fn scan_host(ip: Ipv4Addr) -> Option<(String, HostInfo)> {
         if let Ok(Ok(mut stream)) = tokio::time::timeout(Duration::from_millis(150), TcpStream::connect(&addr)).await {
             open_ports.push(port);
 
-            if port == 80 || port == 8080 || port == 443 {
-                let _ = stream.write_all(b"HEAD / HTTP/1.0
-\n
-\n").await;
+            // Probe HTTP ports for a banner. Request lines must be CRLF-terminated;
+            // the previous literal-newline form embedded source indentation into the
+            // request, and 443 is TLS so a plaintext HEAD there yields garbage.
+            if port == 80 || port == 8080 {
+                let _ = stream.write_all(b"HEAD / HTTP/1.0\r\nHost: scanner\r\n\r\n").await;
             }
 
             let mut banner_buffer = [0u8; 128];
@@ -141,9 +136,14 @@ async fn start_scan(
     scan_state.should_stop = false;
     drop(scan_state);
 
+    // Every early return below MUST clear is_scanning, otherwise a failed scan
+    // leaves the app permanently stuck on "Scan already in progress".
     let local_ip = match get_local_ip() {
         Some(ip) => ip,
-        None => return Err("Could not identify local network adapter".to_string()),
+        None => {
+            if let Ok(mut st) = state.lock() { st.is_scanning = false; }
+            return Err("Could not identify local network adapter".to_string());
+        }
     };
 
     let octets = local_ip.octets();
@@ -193,9 +193,17 @@ async fn start_scan(
         .as_millis() as u64 - start_time;
 
     // Save state
-    let updated_json = serde_json::to_string_pretty(&current_state)
-        .map_err(|e| e.to_string())?;
-    std::fs::write(STATE_FILE, updated_json).map_err(|e| e.to_string())?;
+    let updated_json = match serde_json::to_string_pretty(&current_state) {
+        Ok(j) => j,
+        Err(e) => {
+            if let Ok(mut st) = state.lock() { st.is_scanning = false; }
+            return Err(e.to_string());
+        }
+    };
+    if let Err(e) = std::fs::write(STATE_FILE, updated_json) {
+        if let Ok(mut st) = state.lock() { st.is_scanning = false; }
+        return Err(format!("Failed to save scan state: {e}"));
+    }
 
     // Final progress
     let final_progress = ScanProgress {

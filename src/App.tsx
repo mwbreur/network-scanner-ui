@@ -1,17 +1,15 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Header } from "@/components/Header";
 import { HostList } from "@/components/HostList";
 import { HostDetail } from "@/components/HostDetail";
 import { ScanProgressBar } from "@/components/ScanProgressBar";
-import { Card } from "@/components/ui/Card";
 import { Separator } from "@/components/ui/Separator";
-import { cn } from "@/lib/utils";
-import { HostState, ScanProgress, ScanResult, ScanStatus, AppState, HostInfo } from "@/types";
-import { formatDuration, parseSubnet } from "@/lib/utils";
+import { cn, parseSubnet } from "@/lib/utils";
+import type { HostState, ScanProgress, ScanResult, AppState, HostInfo } from "@/types";
 
 function App() {
   const [state, setState] = useState<AppState>({
@@ -23,6 +21,9 @@ function App() {
     theme: 'dark',
   });
 
+  // Previous scan results, used to classify hosts as added/modified/unchanged/removed.
+  const previousHostsRef = useRef<Record<string, HostInfo>>({});
+
   // Initialize theme
   useEffect(() => {
     const savedTheme = localStorage.getItem('theme') as 'dark' | 'light' | null;
@@ -32,29 +33,30 @@ function App() {
     document.documentElement.classList.toggle('dark', initialTheme === 'dark');
   }, []);
 
-    // Load saved state on startup
-    useEffect(() => {
-      const loadSavedState = async () => {
-        try {
-          const saved = await invoke<Record<string, HostInfo>>('get_saved_state');
-          if (saved && Object.keys(saved).length > 0) {
-            setState(prev => ({
-              ...prev,
-              scanResult: {
-                hosts: saved,
-                scanTime: 0,
-                totalScanned: 254,
-                subnet: parseSubnet(Object.keys(saved)[0] || '0.0.0.0'),
-                localIp: 'Loaded from cache',
-              },
-            }));
-          }
-        } catch (error) {
-          console.error('Failed to load saved state:', error);
+  // Load the last persisted scan on startup so the list is never empty on launch.
+  useEffect(() => {
+    const loadSavedState = async () => {
+      try {
+        const saved = await invoke<Record<string, HostInfo>>('get_saved_state');
+        if (saved && Object.keys(saved).length > 0) {
+          previousHostsRef.current = saved;
+          setState(prev => ({
+            ...prev,
+            scanResult: {
+              hosts: saved,
+              scanTime: 0,
+              totalScanned: 0,
+              subnet: parseSubnet(Object.keys(saved)[0] || '0.0.0.0'),
+              localIp: 'Loaded from cache',
+            },
+          }));
         }
-      };
-      loadSavedState();
-    }, []);
+      } catch (error) {
+        console.error('Failed to load saved state:', error);
+      }
+    };
+    loadSavedState();
+  }, []);
 
     const toggleTheme = useCallback(() => {
     setState(prev => {
@@ -80,9 +82,10 @@ function App() {
       selectedHost: null,
     }));
 
+    let unlisten: (() => void) | undefined;
     try {
-      // Listen for progress events
-      const unlisten = await listen<ScanProgress>('scan-progress', (event) => {
+      // Listen for progress events emitted by the Rust backend.
+      unlisten = await listen<ScanProgress>('scan-progress', (event) => {
         setState(prev => ({
           ...prev,
           scanProgress: event.payload,
@@ -90,16 +93,9 @@ function App() {
       });
 
       const result = await invoke<ScanResult>('start_scan');
-      
-      unlisten();
-      
-      // Convert result to host states
-      const hosts: HostState[] = Object.entries(result.hosts).map(([ip, info]) => ({
-        ip,
-        info: info as any,
-        status: 'added' as const,
-        lastSeen: Date.now(),
-      }));
+
+      // This scan becomes the baseline for the next one.
+      previousHostsRef.current = result.hosts;
 
       setState(prev => ({
         ...prev,
@@ -116,13 +112,16 @@ function App() {
       setState(prev => ({
         ...prev,
         scanStatus: 'error',
-        error: error instanceof Error ? error.message : 'Scan failed',
+        error: error instanceof Error ? String(error) : 'Scan failed',
         scanProgress: prev.scanProgress ? {
           ...prev.scanProgress,
           isScanning: false,
           endTime: Date.now(),
         } : null,
       }));
+    } finally {
+      // Always tear the listener down, including on the error path.
+      unlisten?.();
     }
   }, []);
 
@@ -151,20 +150,56 @@ function App() {
   }, []);
 
   const { scanStatus, scanProgress, scanResult, error, selectedHost, theme } = state;
-    const totalHosts = scanResult?.totalScanned || 254;
-    const scannedHosts = scanProgress?.current || 0;
-    const subnet = scanResult?.subnet || 'Detecting...';
-    const localIp = scanResult?.localIp || 'Detecting...';
+  const totalHosts = scanProgress?.total || scanResult?.totalScanned || 0;
+  const scannedHosts = scanProgress?.current || 0;
+  const subnet = scanResult?.subnet || 'Detecting...';
+  const localIp = scanResult?.localIp || 'Detecting...';
 
-    // Convert scan result hosts to HostState array
-    const hosts: HostState[] = scanResult 
-      ? Object.entries(scanResult.hosts).map(([ip, info]) => ({
-          ip,
-          info,
-          status: 'added' as const,
-          lastSeen: Date.now(),
-        }))
-      : [];
+  // Classify every discovered host against the previous scan so the UI can show
+  // what changed. Hosts present before but missing now are reported as removed.
+  const hosts: HostState[] = (() => {
+    if (!scanResult) return [];
+    const previous = previousHostsRef.current;
+    const lastSeen = Date.now();
+
+    const classify = (ip: string, info: HostInfo): HostState => {
+      const before = previous[ip];
+      let status: HostState['status'] = 'added';
+      if (before) {
+        const samePorts =
+          before.open_ports.length === info.open_ports.length &&
+          before.open_ports.every(p => info.open_ports.includes(p));
+        const sameBanners = Object.entries(info.services).every(
+          ([port, banner]) => before.services[port] === banner
+        );
+        status = samePorts && sameBanners ? 'unchanged' : 'modified';
+      }
+      return { ip, info, status, lastSeen, previousInfo: before };
+    };
+
+    const current = Object.entries(scanResult.hosts).map(([ip, info]) => classify(ip, info));
+
+    const removed: HostState[] = Object.keys(previous)
+      .filter(ip => !(ip in scanResult.hosts))
+      .map(ip => ({
+        ip,
+        info: previous[ip],
+        status: 'removed' as const,
+        lastSeen,
+        previousInfo: previous[ip],
+      }));
+
+    return [...current, ...removed];
+  })();
+
+  // Keep the selected host in sync once results replace the pre-scan snapshot.
+  useEffect(() => {
+    if (!selectedHost || !scanResult) return;
+    const stillPresent = hosts.some(h => h.ip === selectedHost.ip);
+    if (!stillPresent) {
+      setState(prev => ({ ...prev, selectedHost: null }));
+    }
+  }, [scanResult, hosts, selectedHost]);
 
   return (
     <div className={cn("flex h-screen w-full flex-col", theme === 'dark' ? 'dark' : '')}>
@@ -208,7 +243,8 @@ function App() {
             </div>
             <p className="mt-1 text-sm">{error}</p>
           </div>
-        )}
+        </div>
+      )}
       
       <ScanProgressBar progress={scanProgress} status={scanStatus} />
     </div>

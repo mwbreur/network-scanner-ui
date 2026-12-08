@@ -3,13 +3,21 @@
 import { forwardRef, useImperativeHandle, useRef } from "react";
 import { cn } from "@/lib/utils";
 
-const ScrollArea = forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
+/** Imperative API exposed via ref. */
+export interface ScrollAreaHandle {
+  scrollTo: (options?: ScrollToOptions | number, y?: number) => void;
+  getScrollElement: () => HTMLDivElement | null;
+}
+
+const ScrollArea = forwardRef<ScrollAreaHandle, React.HTMLAttributes<HTMLDivElement>>(
   ({ className, children, ...props }, ref) => {
     const scrollRef = useRef<HTMLDivElement>(null);
-    
+
     useImperativeHandle(ref, () => ({
-      scrollTo: (options: ScrollToOptions) => {
-        scrollRef.current?.scrollTo(options);
+      scrollTo: (options?: ScrollToOptions | number, y?: number) => {
+        // Accept both the DOM signature (x, y) and the options-object form.
+        if (typeof options === "number") scrollRef.current?.scrollTo(options, y ?? 0);
+        else scrollRef.current?.scrollTo(options);
       },
       getScrollElement: () => scrollRef.current,
     }));

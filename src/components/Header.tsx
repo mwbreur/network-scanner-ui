@@ -1,11 +1,9 @@
 "use client";
 
 import { Button } from "@/components/ui/Button";
-import { Card, CardContent } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Separator } from "@/components/ui/Separator";
-import { cn } from "@/lib/utils";
-import { ScanStatus } from "@/types";
+import type { ScanStatus } from "@/types";
 
 interface HeaderProps {
   scanStatus: ScanStatus;

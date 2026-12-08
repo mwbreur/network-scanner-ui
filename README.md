@@ -1,9 +1,112 @@
-# Tauri + React + Typescript
+# Network Scanner
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+A desktop LAN scanner built with **Tauri 2 + React 19 + TypeScript**. It sweeps your
+local `/24` subnet, probes a fixed set of common ports, grabs service banners where
+possible, and shows what changed between scans.
 
-## Recommended IDE Setup
+Dark/light UI in the spirit of Linear. No cloud component — everything runs locally.
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+## What it actually does
 
-<!-- studio write-test 2026-12-08T19:41:15+01:00 -->
+On **Start scan** the backend:
+
+1. Determines your local IPv4 address by opening a UDP socket to `8.8.8.8`
+   (no packets are sent; this just asks the OS which interface would be used).
+2. Derives the subnet as `<a>.<b>.<c>.0/24` from that address and targets hosts
+   `.1`–`.254`, skipping your own IP — **253 hosts**.
+3. Scans each host concurrently (one Tokio task per host) for these ports:
+
+   | Port  | Service |
+   |-----:|---------|
+   | 22   | SSH     |
+   | 80   | HTTP    |
+   | 443  | HTTPS   |
+   | 445  | SMB     |
+   | 3389 | RDP     |
+   | 8080 | HTTP-alt|
+
+4. For each port: a TCP connect with a **150 ms** timeout. On success it records the
+   port as open, then attempts a banner grab with a **250 ms** read timeout.
+5. Ports 80 and 8080 get an HTTP `HEAD /` probe to elicit a response banner. Other
+   ports are passively read — some services (SSH, SMTP) announce themselves on connect.
+6. Banners are classified into a human-readable service description; unrecognised
+   responses fall back to the raw text or a "connected but no banner" placeholder.
+
+Results are written to `network_state.json` and reloaded on next launch, so the app
+can diff against your previous scan and label hosts **added / modified / unchanged /
+removed**. Progress is streamed to the UI over the `scan-progress` Tauri event.
+
+### Backend commands
+
+| Command           | Returns                          |
+|-------------------|----------------------------------|
+| `start_scan`      | `ScanResult` (hosts, timing, subnet) |
+| `stop_scan`       | sets the stop flag               |
+| `get_saved_state` | previously saved host map        |
+
+## Development
+
+```bash
+npm install
+npm run tauri dev     # Vite on :1420 + Rust backend
+```
+
+Production bundle:
+
+```bash
+npm run tauri build
+```
+
+Frontend-only checks (no Rust toolchain or GTK required):
+
+```bash
+npx tsc --noEmit      # type check
+npx vite build        # production bundle
+```
+
+### Requirements
+
+- Node 20+
+- Rust (stable)
+- Linux: `libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`, `libgdk-pixbuf-2.0-dev`
+
+## Project layout
+
+```
+src/
+  App.tsx              scan orchestration, state, event listeners
+  types.ts             shared TS types (mirrors the Rust wire format)
+  lib/utils.ts         subnet parsing, service names, formatting, cn()
+  components/
+    Header.tsx         subnet/local IP display, scan controls, theme toggle
+    HostList.tsx       host list grouped by change status
+    HostDetail.tsx     per-host ports, banners, diff vs previous scan
+    ScanProgressBar.tsx progress + ETA
+    ui/                Button, Badge, Card, Progress, ScrollArea, Separator
+src-tauri/src/lib.rs   scanning engine, banner probing, state persistence
+```
+
+Path alias `@/` maps to `src/` — configured in both `tsconfig.json` and
+`vite.config.ts`; keep the two in sync.
+
+## Notes and limitations
+
+- **Fixed port list.** This is not a full port scanner; anything outside those six
+  ports is invisible by design.
+- **`/24` only.** Larger or multi-subnet networks are not covered.
+- **150 ms connect timeout** is tuned for LAN. Over VPN or Wi-Fi it will produce
+  false negatives.
+- **Port 443 is probed with a plaintext TCP read**, so a TLS handshake yields no
+  usable banner.
+- Banner grabbing is best-effort and depends on the service announcing itself.
+
+## Ideas for improvement
+
+- Stream results as hosts complete instead of waiting for all tasks, so progress is
+  live rather than jumping to 100% at the end.
+- Make **Stop** cancel in-flight work; today it only sets a flag checked between hosts.
+- Write `network_state.json` to the OS app-data directory instead of the working
+  directory, which may not be writable in a packaged build.
+- Configurable port ranges and concurrency limit.
+- TLS-aware probing (ALPN/SNI) for 443 and 8443.
+- Export results (CSV/JSON) and host naming via reverse DNS or mDNS.

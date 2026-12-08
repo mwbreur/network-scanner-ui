@@ -2,11 +2,10 @@
 
 import { Card, CardContent } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
-import { Separator } from "@/components/ui/Separator";
 import { ScrollArea } from "@/components/ui/ScrollArea";
 import { cn } from "@/lib/utils";
-import { HostState } from "@/types";
-import { getPortServiceName, getStatusColor, getStatusBadgeVariant } from "@/lib/utils";
+import type { HostState } from "@/types";
+import { getStatusColor, getStatusBadgeVariant } from "@/lib/utils";
 
 interface HostCardProps {
   host: HostState;

@@ -1,7 +1,5 @@
 @import "tailwindcss";
 
-@plugin "tailwindcss-animate";
-
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
@@ -33,8 +31,6 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
-  --font-sans: var(--font-sans);
-  --font-mono: var(--font-mono);
 }
 
 :root {
@@ -126,12 +122,10 @@ body {
 }
 
 /* Focus styles */
+/* `ring` is a Tailwind utility, not a CSS property - use real outline rules here. */
 :focus-visible {
-  outline: none;
-  ring: 2px;
-  ring-color: var(--ring);
-  ring-offset: 2px;
-  ring-offset-color: var(--background);
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 /* Selection */

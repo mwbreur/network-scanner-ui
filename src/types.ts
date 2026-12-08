@@ -20,8 +20,10 @@ export interface ScanProgress {
   endTime?: number;
 }
 
+// The Rust backend returns `hosts` as a map keyed by IP (serde HashMap),
+// not an array. Field names are camelCased on the wire via #[serde(rename_all)].
 export interface ScanResult {
-  hosts: HostState[];
+  hosts: Record<string, HostInfo>;
   scanTime: number;
   totalScanned: number;
   subnet: string;

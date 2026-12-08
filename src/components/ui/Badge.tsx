@@ -2,8 +2,8 @@
 
 import { forwardRef } from "react";
 import { cn } from "@/lib/utils";
-import { VariantProps } from "class-variance-authority";
 
+// Plain object (not a cva() call), so the variant union is derived directly.
 const badgeVariants = {
   default: "border-transparent bg-primary text-primary-foreground hover:bg-primary/80",
   secondary: "border-transparent bg-secondary text-secondary-foreground hover:bg-secondary/80",
@@ -14,9 +14,12 @@ const badgeVariants = {
   info: "border-transparent bg-blue-500/20 text-blue-400",
 };
 
+type BadgeVariant = keyof typeof badgeVariants;
+
 export interface BadgeProps
-  extends React.HTMLAttributes<HTMLDivElement>,
-    VariantProps<typeof badgeVariants> {}
+  extends React.HTMLAttributes<HTMLDivElement> {
+  variant?: BadgeVariant;
+}
 
 const Badge = forwardRef<HTMLDivElement, BadgeProps>(
   ({ className, variant = "default", ...props }, ref) => {

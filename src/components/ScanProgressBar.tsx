@@ -1,8 +1,7 @@
 "use client";
 
 import { Progress } from "@/components/ui/Progress";
-import { cn } from "@/lib/utils";
-import { ScanProgress } from "@/types";
+import type { ScanProgress } from "@/types";
 import { formatDuration } from "@/lib/utils";
 
 interface ScanProgressProps {

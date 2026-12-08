@@ -2,10 +2,9 @@
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
-import { Separator } from "@/components/ui/Separator";
 import { ScrollArea } from "@/components/ui/ScrollArea";
 import { cn } from "@/lib/utils";
-import { HostState } from "@/types";
+import type { HostState } from "@/types";
 import { getPortServiceName, truncateBanner } from "@/lib/utils";
 
 interface HostDetailProps {
