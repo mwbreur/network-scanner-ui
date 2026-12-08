@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -131,6 +131,14 @@ async fn start_scan(
     app: AppHandle,
     state: State<'_, ScanStateMutex>,
 ) -> Result<ScanResult, String> {
+    // Resolve the wall-clock timestamp before marking the scan active. If the system clock
+    // predates the Unix epoch, return without leaving the scanner stuck in the busy state.
+    let start_time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_millis() as u64;
+    let started = Instant::now();
+
     let mut scan_state = state.lock().map_err(|e| e.to_string())?;
 
     if scan_state.is_scanning {
@@ -154,11 +162,6 @@ async fn start_scan(
 
     let octets = local_ip.octets();
     let subnet = format!("{}.{}.{}.0/24", octets[0], octets[1], octets[2]);
-    let start_time = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_millis() as u64;
-
     let mut tasks = tokio::task::JoinSet::new();
     for i in 1..=254 {
         if i == octets[3] {
@@ -216,10 +219,9 @@ async fn start_scan(
         }
     }
 
-    let scan_time = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_millis() as u64 - start_time;
+    // Use a monotonic clock for elapsed time; wall-clock adjustments must not abort
+    // a scan or produce an underflow in the reported duration.
+    let scan_time = started.elapsed().as_millis() as u64;
 
     let updated_json = match serde_json::to_string_pretty(&current_state) {
         Ok(json) => json,
