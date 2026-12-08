@@ -33,12 +33,51 @@ const MOCK_DEVICES: Array<{ ip: string; ports: Array<[number, string]> }> = [
   { ip: "192.168.1.250", ports: [[80, "HTTP/1.1 302 — UniFi Network Controller"], [443, "HTTP/1.1 200 OK — UniFi"], [8080, "HTTP/1.1 200 — UniFi"]] },
 ];
 
+export interface ScanOptions {
+  ports?: number[];
+  subnet?: string;
+}
+
+// Demo-mode device intelligence so the browser build shows the same fields as
+// the desktop app. Hostnames mimic plausible PTR records; MACs are synthetic.
+const DEMO_HOSTNAMES: Record<string, string> = {
+  "192.168.1.1": "router.lan",
+  "192.168.1.2": "webserver.lan",
+  "192.168.1.10": "win-workstation.lan",
+  "192.168.1.11": "win-office.lan",
+  "192.168.1.20": "printer-hp.lan",
+  "192.168.1.21": "printer-epson.lan",
+  "192.168.1.30": "diskstation.lan",
+  "192.168.1.31": "pi-hole.lan",
+  "192.168.1.40": "lg-tv.lan",
+  "192.168.1.41": "camera-hikvision.lan",
+  "192.168.1.42": "shelly-plug.lan",
+  "192.168.1.53": "pve.lan",
+  "192.168.1.60": "nginx-host.lan",
+  "192.168.1.99": "win-vm.lan",
+  "192.168.1.100": "srv-2022.lan",
+  "192.168.1.137": "home-assistant.lan",
+  "192.168.1.200": "octoprint.lan",
+  "192.168.1.250": "unifi.lan",
+};
+
+function demoMac(lastOctet: number): string {
+  const hex = (n: number) => n.toString(16).padStart(2, "0");
+  return `02:${hex((lastOctet * 7) % 256)}:${hex(lastOctet)}:4e:${hex((lastOctet * 13) % 256)}:${hex(lastOctet + 1)}`;
+}
+
 let stopRequested = false;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function mockScan(onProgress: (p: ScanProgress) => void): Promise<ScanResult> {
+async function mockScan(
+  onProgress: (p: ScanProgress) => void,
+  options?: ScanOptions
+): Promise<ScanResult> {
   stopRequested = false;
+  // The demo network is fixed at 192.168.1.0/24; a custom subnet simply finds
+  // nothing here, which mirrors reality well enough for a showcase.
+  const portFilter = options?.ports && options.ports.length > 0 ? new Set(options.ports) : null;
   const startTime = Date.now();
   const hosts: Record<string, HostInfo> = {};
   const total = 253;
@@ -51,10 +90,17 @@ async function mockScan(onProgress: (p: ScanProgress) => void): Promise<ScanResu
     const ip = `192.168.1.${i}`;
     const device = MOCK_DEVICES.find((d) => d.ip === ip);
     if (device) {
-      hosts[ip] = {
-        open_ports: device.ports.map(([port]) => port),
-        services: Object.fromEntries(device.ports.map(([port, banner]) => [String(port), banner])),
-      };
+      const ports = portFilter
+        ? device.ports.filter(([port]) => portFilter.has(port))
+        : device.ports;
+      if (ports.length > 0) {
+        hosts[ip] = {
+          open_ports: ports.map(([port]) => port),
+          services: Object.fromEntries(ports.map(([port, banner]) => [String(port), banner])),
+          hostname: DEMO_HOSTNAMES[ip] ?? null,
+          mac: demoMac(i),
+        };
+      }
     }
     onProgress({ current, total, currentIp: ip, isScanning: !stopRequested, startTime });
   }
@@ -81,19 +127,32 @@ export async function getSavedState(): Promise<Record<string, HostInfo>> {
 }
 
 export async function startScan(
-  onProgress: (p: ScanProgress) => void
+  onProgress: (p: ScanProgress) => void,
+  options?: ScanOptions
 ): Promise<ScanResult> {
   if (isTauri) {
     const unlisten = await tauriListen<ScanProgress>("scan-progress", (event) =>
       onProgress(event.payload)
     );
     try {
-      return await tauriInvoke<ScanResult>("start_scan");
+      return await tauriInvoke<ScanResult>("start_scan", {
+        ports: options?.ports ?? null,
+        subnet: options?.subnet ?? null,
+      });
     } finally {
       unlisten();
     }
   }
-  return mockScan(onProgress);
+  return mockScan(onProgress, options);
+}
+
+export async function wakeOnLan(mac: string): Promise<void> {
+  if (isTauri) {
+    await tauriInvoke("wake_on_lan", { mac });
+    return;
+  }
+  // Demo mode: pretend the magic packet went out.
+  await sleep(500);
 }
 
 export async function stopScan(): Promise<void> {

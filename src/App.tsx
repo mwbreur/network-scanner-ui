@@ -2,6 +2,9 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { getSavedState, startScan as runScan, stopScan as runStopScan, isTauri } from "@/lib/backend";
+import type { ScanOptions } from "@/lib/backend";
+import { exportHosts } from "@/lib/export";
+import { ScanSettings } from "@/components/ScanSettings";
 import { Header } from "@/components/Header";
 import { HostList } from "@/components/HostList";
 import { HostDetail } from "@/components/HostDetail";
@@ -13,6 +16,24 @@ import type { HostState, AppState, HostInfo } from "@/types";
 function App() {
   // Draggable divider between the host list and detail panels; width persists.
   const panel = usePanelWidth("nsr-panel-width");
+
+  // Scan options (custom ports / subnet) persist across sessions too.
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [scanOptions, setScanOptions] = useState<ScanOptions>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("nsr-scan-options") ?? "{}");
+    } catch {
+      return {};
+    }
+  });
+  const scanOptionsRef = useRef(scanOptions);
+  scanOptionsRef.current = scanOptions;
+
+  const updateScanOptions = useCallback((ports: number[] | null, subnet: string | null) => {
+    const next: ScanOptions = { ports: ports ?? undefined, subnet: subnet ?? undefined };
+    setScanOptions(next);
+    localStorage.setItem("nsr-scan-options", JSON.stringify(next));
+  }, []);
 
   const [state, setState] = useState<AppState>({
     scanStatus: 'idle',
@@ -87,12 +108,15 @@ function App() {
     try {
       // Progress arrives via Tauri events on the desktop, or from the
       // simulated engine in browser demo mode — same callback either way.
-      const result = await runScan((progress) => {
-        setState(prev => ({
-          ...prev,
-          scanProgress: progress,
-        }));
-      });
+      const result = await runScan(
+        (progress) => {
+          setState(prev => ({
+            ...prev,
+            scanProgress: progress,
+          }));
+        },
+        scanOptionsRef.current
+      );
 
       // This scan becomes the baseline for the next one.
       previousHostsRef.current = result.hosts;
@@ -206,6 +230,8 @@ function App() {
         localIp={localIp}
         onScan={startScan}
         onStop={stopScan}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onExport={(format) => { if (hosts.length > 0) exportHosts(hosts, format); }}
         isDark={theme === 'dark'}
         isDemo={!isTauri}
         onThemeToggle={toggleTheme}
@@ -255,6 +281,14 @@ function App() {
       )}
       
       <ScanProgressBar progress={scanProgress} status={scanStatus} />
+
+      <ScanSettings
+        open={settingsOpen}
+        initialPorts={scanOptions.ports ?? null}
+        initialSubnet={scanOptions.subnet ?? null}
+        onClose={() => setSettingsOpen(false)}
+        onSave={updateScanOptions}
+      />
     </div>
   );
 }

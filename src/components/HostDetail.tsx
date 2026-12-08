@@ -1,5 +1,8 @@
 "use client";
 
+import { useState } from "react";
+import { wakeOnLan } from "@/lib/backend";
+import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { ScrollArea } from "@/components/ui/ScrollArea";
@@ -9,6 +12,43 @@ import { getPortServiceName, truncateBanner } from "@/lib/utils";
 
 interface HostDetailProps {
   host: HostState | null;
+}
+
+function WakeOnLanButton({ mac }: { mac: string }) {
+  const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
+
+  const send = async () => {
+    setState("sending");
+    try {
+      await wakeOnLan(mac);
+      setState("sent");
+    } catch {
+      setState("error");
+    }
+  };
+
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      onClick={send}
+      disabled={state === "sending"}
+      title={`Send Wake-on-LAN magic packet to ${mac}`}
+      className={cn(
+        "gap-1.5",
+        state === "sent" && "border-emerald-500/40 text-emerald-500",
+        state === "error" && "border-destructive/40 text-destructive"
+      )}
+    >
+      <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M18.364 5.636a9 9 0 11-12.728 0M12 3v9" />
+      </svg>
+      {state === "sending" && "Sending…"}
+      {state === "sent" && "Packet sent"}
+      {state === "error" && "Failed — retry"}
+      {state === "idle" && "Wake"}
+    </Button>
+  );
 }
 
 export function HostDetail({ host }: HostDetailProps) {
@@ -64,6 +104,7 @@ export function HostDetail({ host }: HostDetailProps) {
             </p>
           </div>
           <div className="flex items-center gap-2">
+            {info.mac && <WakeOnLanButton mac={info.mac} />}
             <Badge variant="outline" className="font-mono">
               {ports.length} Open Port{ports.length !== 1 ? 's' : ''}
             </Badge>
