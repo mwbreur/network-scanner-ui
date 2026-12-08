@@ -28,50 +28,41 @@ function HostCard({ host, isSelected, onClick }: HostCardProps) {
       )}
       onClick={onClick}
     >
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex items-center gap-3 min-w-0 flex-1">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10">
-            <svg className="h-5 w-5 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01" />
-            </svg>
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-sm font-medium truncate">{ip}</span>
-              <Badge 
-                variant={getStatusBadgeVariant(status)} 
-                className={cn("text-xs gap-1", getStatusColor(status))}
-              >
-                {status.charAt(0).toUpperCase() + status.slice(1)}
-              </Badge>
-            </div>
-            <div className="flex items-center gap-3 mt-1 text-xs text-muted-foreground">
-              <span className="flex items-center gap-1">
-                <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-                </svg>
-                {portCount} port{portCount !== 1 ? 's' : ''} open
-              </span>
-              <span className="flex items-center gap-1">
-                <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                {new Date(lastSeen).toLocaleTimeString()}
-              </span>
-            </div>
-          </div>
+      <div className="flex items-start gap-3">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10">
+          <svg className="h-5 w-5 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01" />
+          </svg>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          {info.open_ports.slice(0, 4).map((port) => (
-            <Badge key={port} variant="outline" className="text-xs font-mono px-2 py-0.5">
-              {port}
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-sm font-medium truncate">{ip}</span>
+            {info.hostname && (
+              <span className="truncate text-xs text-muted-foreground" title={info.hostname}>
+                {info.hostname}
+              </span>
+            )}
+            <Badge
+              variant={getStatusBadgeVariant(status)}
+              className={cn("ml-auto shrink-0 text-xs gap-1", getStatusColor(status))}
+            >
+              {status.charAt(0).toUpperCase() + status.slice(1)}
             </Badge>
-          ))}
-          {info.open_ports.length > 4 && (
-            <Badge variant="outline" className="text-xs text-muted-foreground">
-              +{info.open_ports.length - 4}
-            </Badge>
-          )}
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+            {info.open_ports.length === 0 ? (
+              <span className="text-xs text-muted-foreground">no open ports</span>
+            ) : (
+              info.open_ports.map((port) => (
+                <Badge key={port} variant="outline" className="px-1.5 py-0 font-mono text-xs">
+                  {port}
+                </Badge>
+              ))
+            )}
+          </div>
+          <div className="mt-1 text-xs text-muted-foreground">
+            {portCount} port{portCount !== 1 ? 's' : ''} open · {new Date(lastSeen).toLocaleTimeString()}
+          </div>
         </div>
       </div>
       

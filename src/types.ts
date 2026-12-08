@@ -1,6 +1,8 @@
 export interface HostInfo {
   open_ports: number[];
   services: Record<string, string>;
+  hostname?: string | null;
+  mac?: string | null;
 }
 
 export interface HostState {

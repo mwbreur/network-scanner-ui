@@ -41,10 +41,18 @@ export function HostDetail({ host }: HostDetailProps) {
           <div>
             <CardTitle className="flex items-center gap-2">
               <span className="font-mono text-xl">{ip}</span>
+              {info.hostname && (
+                <span className="truncate text-sm font-normal text-muted-foreground" title={info.hostname}>
+                  {info.hostname}
+                </span>
+              )}
               <Badge variant={getStatusBadgeVariant(status)} className={cn("text-xs", getStatusColor(status))}>
                 {status.charAt(0).toUpperCase() + status.slice(1)}
               </Badge>
             </CardTitle>
+            {info.mac && (
+              <p className="mt-1 font-mono text-xs text-muted-foreground">MAC: {info.mac}</p>
+            )}
             <p className="mt-1 text-sm text-muted-foreground">
               Last seen: {new Date(lastSeen).toLocaleString()}
               {previousInfo && (

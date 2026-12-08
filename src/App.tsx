@@ -6,11 +6,14 @@ import { Header } from "@/components/Header";
 import { HostList } from "@/components/HostList";
 import { HostDetail } from "@/components/HostDetail";
 import { ScanProgressBar } from "@/components/ScanProgressBar";
-import { Separator } from "@/components/ui/Separator";
 import { cn, parseSubnet } from "@/lib/utils";
+import { usePanelWidth } from "@/lib/usePanelWidth";
 import type { HostState, AppState, HostInfo } from "@/types";
 
 function App() {
+  // Draggable divider between the host list and detail panels; width persists.
+  const panel = usePanelWidth("nsr-panel-width");
+
   const [state, setState] = useState<AppState>({
     scanStatus: 'idle',
     scanProgress: null,
@@ -211,7 +214,7 @@ function App() {
       />
       
       <div className="flex-1 flex overflow-hidden">
-              <div className="w-96 flex-shrink-0 border-r border-border flex flex-col">
+              <div style={{ width: panel.width }} className="flex-shrink-0 border-r border-border flex flex-col min-w-0">
                 <HostList
                   hosts={hosts}
                   selectedHost={selectedHost}
@@ -220,7 +223,17 @@ function App() {
                 />
               </div>
         
-        <Separator orientation="vertical" className="h-full" />
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize host list"
+          tabIndex={0}
+          title="Drag to resize · double-click to reset · arrow keys work when focused"
+          onPointerDown={panel.startDrag}
+          onDoubleClick={panel.reset}
+          onKeyDown={panel.onKeyDown}
+          className="relative z-10 w-1.5 flex-shrink-0 cursor-col-resize hover:bg-primary/30 focus:bg-primary/40 focus:outline-none active:bg-primary/50"
+        />
         
         <div className="flex-1 flex flex-col min-w-0">
           <HostDetail host={selectedHost} />

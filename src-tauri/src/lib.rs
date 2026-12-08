@@ -8,13 +8,20 @@ use tokio::net::TcpStream;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tauri::{AppHandle, Emitter, State};
 
+mod discovery;
+
 const PORTS_TO_SCAN: &[u16] = &[22, 80, 443, 445, 3389, 8080];
+const MAX_PORTS: usize = 256;
 const STATE_FILE: &str = "network_state.json";
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct HostInfo {
     pub open_ports: Vec<u16>,
     pub services: HashMap<String, String>,
+    #[serde(default)]
+    pub hostname: Option<String>,
+    #[serde(default)]
+    pub mac: Option<String>,
 }
 
 #[derive(serde::Serialize, Clone, Debug)]
@@ -71,6 +78,58 @@ fn get_local_ip() -> Option<Ipv4Addr> {
     }
 }
 
+/// Validate a user-supplied port list; None falls back to the defaults.
+fn validate_ports(ports: Option<Vec<u16>>) -> Result<Vec<u16>, String> {
+    let Some(list) = ports else {
+        return Ok(PORTS_TO_SCAN.to_vec());
+    };
+    if list.is_empty() {
+        return Err("Port list is empty".to_string());
+    }
+    if list.len() > MAX_PORTS {
+        return Err(format!("Too many ports (max {MAX_PORTS})"));
+    }
+    let mut unique: std::collections::BTreeSet<u16> = std::collections::BTreeSet::new();
+    for port in list {
+        if port == 0 {
+            return Err("Port 0 is not a valid target".to_string());
+        }
+        unique.insert(port);
+    }
+    Ok(unique.into_iter().collect())
+}
+
+/// Parse a subnet base like "192.168.1", "192.168.1.0" or "192.168.1.0/24" into its
+/// first three octets. None falls back to the local adapter's /24.
+fn parse_subnet_prefix(subnet: Option<&str>, local: Ipv4Addr) -> Result<[u8; 3], String> {
+    let o = local.octets();
+    let Some(raw) = subnet.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok([o[0], o[1], o[2]]);
+    };
+    let (base, mask) = raw.split_once('/').unwrap_or((raw, "24"));
+    if mask != "24" {
+        return Err("Only /24 subnets are supported".to_string());
+    }
+    let parts: Vec<&str> = base.split('.').collect();
+    if parts.len() != 3 && parts.len() != 4 {
+        return Err(format!("Subnet '{raw}' must look like 192.168.1 or 192.168.1.0/24"));
+    }
+    let mut prefix = [0u8; 3];
+    for (i, slot) in prefix.iter_mut().enumerate() {
+        let value: u16 = parts[i]
+            .parse()
+            .map_err(|_| format!("'{}' is not a number in subnet '{raw}'", parts[i]))?;
+        if value > 255 {
+            return Err(format!("Octet {value} is out of range in subnet '{raw}'"));
+        }
+        *slot = value as u8;
+    }
+    if parts.len() == 4 && parts[3] != "0" {
+        return Err("Network portion must end in .0 for a /24 scan".to_string());
+    }
+    Ok(prefix)
+}
+
 fn parse_banner_details(port: u16, raw_str: &str) -> String {
     if raw_str.contains("SSH-") {
         return raw_str.lines().next().unwrap_or("SSH Daemon").trim().to_string();
@@ -90,11 +149,11 @@ fn parse_banner_details(port: u16, raw_str: &str) -> String {
     }
 }
 
-async fn scan_host(ip: Ipv4Addr) -> Option<(String, HostInfo)> {
+async fn scan_host(ip: Ipv4Addr, ports: &[u16]) -> Option<(String, HostInfo)> {
     let mut open_ports = vec![];
     let mut services = HashMap::new();
 
-    for &port in PORTS_TO_SCAN {
+    for &port in ports {
         let addr = SocketAddr::new(IpAddr::V4(ip), port);
 
         if let Ok(Ok(mut stream)) = tokio::time::timeout(Duration::from_millis(150), TcpStream::connect(&addr)).await {
@@ -123,7 +182,15 @@ async fn scan_host(ip: Ipv4Addr) -> Option<(String, HostInfo)> {
     }
 
     if !open_ports.is_empty() {
-        Some((ip.to_string(), HostInfo { open_ports, services }))
+        Some((
+            ip.to_string(),
+            HostInfo {
+                open_ports,
+                services,
+                hostname: None,
+                mac: None,
+            },
+        ))
     } else {
         None
     }
@@ -133,7 +200,13 @@ async fn scan_host(ip: Ipv4Addr) -> Option<(String, HostInfo)> {
 async fn start_scan(
     app: AppHandle,
     state: State<'_, ScanStateMutex>,
+    ports: Option<Vec<u16>>,
+    subnet: Option<String>,
 ) -> Result<ScanResult, String> {
+    // Validate user input before touching shared state so a bad request can never
+    // leave the scanner stuck in the busy state.
+    let ports = validate_ports(ports)?;
+
     // Resolve the wall-clock timestamp before marking the scan active. If the system clock
     // predates the Unix epoch, return without leaving the scanner stuck in the busy state.
     let start_time = std::time::SystemTime::now()
@@ -163,16 +236,28 @@ async fn start_scan(
         }
     };
 
+    let prefix = match parse_subnet_prefix(subnet.as_deref(), local_ip) {
+        Ok(prefix) => prefix,
+        Err(error) => {
+            if let Ok(mut scan_state) = state.lock() {
+                scan_state.is_scanning = false;
+                scan_state.should_stop = false;
+            }
+            return Err(error);
+        }
+    };
     let octets = local_ip.octets();
-    let subnet = format!("{}.{}.{}.0/24", octets[0], octets[1], octets[2]);
+    let subnet = format!("{}.{}.{}.0/24", prefix[0], prefix[1], prefix[2]);
+    // Only skip our own address when scanning the adapter's own /24.
+    let skip = (prefix == [octets[0], octets[1], octets[2]]).then_some(octets[3]);
     let mut tasks = tokio::task::JoinSet::new();
     for i in 1..=254 {
-        if i == octets[3] {
+        if Some(i) == skip {
             continue;
         }
-        let target_ip = Ipv4Addr::new(octets[0], octets[1], octets[2], i);
+        let target_ip = Ipv4Addr::new(prefix[0], prefix[1], prefix[2], i);
         tasks.spawn(async move {
-            let result = scan_host(target_ip).await;
+            let result = scan_host(target_ip, &ports).await;
             (target_ip.to_string(), result)
         });
     }
@@ -225,6 +310,31 @@ async fn start_scan(
     // Use a monotonic clock for elapsed time; wall-clock adjustments must not abort
     // a scan or produce an underflow in the reported duration.
     let scan_time = started.elapsed().as_millis() as u64;
+
+    // Attach MAC addresses from the kernel ARP table (Linux; empty elsewhere), then
+    // resolve hostnames for discovered hosts only. DNS uses blocking std::net inside
+    // discovery.rs, so each lookup runs in spawn_blocking with its own short timeout.
+    let arp_macs = discovery::read_arp_macs();
+    for (ip, info) in current_state.iter_mut() {
+        if let Some(mac) = arp_macs.get(ip) {
+            info.mac = Some(mac.clone());
+        }
+    }
+
+    let dns_jobs: Vec<_> = current_state
+        .keys()
+        .filter_map(|ip| ip.parse::<Ipv4Addr>().ok())
+        .map(|ip| {
+            tokio::task::spawn_blocking(move || (ip.to_string(), discovery::resolve_hostname(ip)))
+        })
+        .collect();
+    for resolved in futures::future::join_all(dns_jobs).await {
+        if let Ok((ip, Some(hostname))) = resolved {
+            if let Some(info) = current_state.get_mut(&ip) {
+                info.hostname = Some(hostname);
+            }
+        }
+    }
 
     let updated_json = match serde_json::to_string_pretty(&current_state) {
         Ok(json) => json,
@@ -287,6 +397,11 @@ fn get_saved_state() -> Result<HashMap<String, HostInfo>, String> {
     }
 }
 
+#[tauri::command]
+fn wake_on_lan(mac: String) -> Result<(), String> {
+    discovery::send_wol(&mac)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -296,7 +411,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_scan,
             stop_scan,
-            get_saved_state
+            get_saved_state,
+            wake_on_lan
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
