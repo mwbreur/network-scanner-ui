@@ -309,6 +309,7 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAny {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustls::client::danger::ServerCertVerifier;
 
     fn der_tlv(tag: u8, value: &[u8]) -> Vec<u8> {
         let mut out = vec![tag];
