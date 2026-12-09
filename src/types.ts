@@ -1,8 +1,16 @@
+export interface TlsInfo {
+  subject: string;
+  not_before: number; // unix seconds
+  not_after: number;  // unix seconds
+  days_remaining: number;
+}
+
 export interface HostInfo {
   open_ports: number[];
   services: Record<string, string>;
   hostname?: string | null;
   mac?: string | null;
+  tls?: TlsInfo | null;
 }
 
 export interface HostState {

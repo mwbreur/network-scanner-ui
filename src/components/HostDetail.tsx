@@ -9,6 +9,7 @@ import { ScrollArea } from "@/components/ui/ScrollArea";
 import { cn } from "@/lib/utils";
 import type { HostState } from "@/types";
 import { getPortServiceName, truncateBanner } from "@/lib/utils";
+import { HostTls } from "@/components/HostTls";
 
 interface HostDetailProps {
   host: HostState | null;
@@ -115,6 +116,7 @@ export function HostDetail({ host }: HostDetailProps) {
       <CardContent className="flex-1 p-0">
         <ScrollArea className="flex-1 p-4">
           <div className="space-y-6">
+            <HostTls host={host} />
             {ports.length === 0 ? (
               <div className="text-center py-8 text-muted-foreground">
                 <svg className="mx-auto h-8 w-8 mb-2 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">

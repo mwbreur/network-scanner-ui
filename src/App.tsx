@@ -5,12 +5,14 @@ import { getSavedState, startScan as runScan, stopScan as runStopScan, isTauri }
 import type { ScanOptions } from "@/lib/backend";
 import { exportHosts } from "@/lib/export";
 import { ScanSettings } from "@/components/ScanSettings";
+import { HistoryPanel } from "@/components/HistoryPanel";
 import { Header } from "@/components/Header";
 import { HostList } from "@/components/HostList";
 import { HostDetail } from "@/components/HostDetail";
 import { ScanProgressBar } from "@/components/ScanProgressBar";
 import { cn, parseSubnet } from "@/lib/utils";
 import { usePanelWidth } from "@/lib/usePanelWidth";
+import { recordScan } from "@/lib/history";
 import type { HostState, AppState, HostInfo } from "@/types";
 
 function App() {
@@ -29,11 +31,26 @@ function App() {
   const scanOptionsRef = useRef(scanOptions);
   scanOptionsRef.current = scanOptions;
 
-  const updateScanOptions = useCallback((ports: number[] | null, subnet: string | null) => {
+  const updateScanOptions = useCallback((ports: number[] | null, subnet: string | null, monitorInterval?: number) => {
     const next: ScanOptions = { ports: ports ?? undefined, subnet: subnet ?? undefined };
     setScanOptions(next);
     localStorage.setItem("nsr-scan-options", JSON.stringify(next));
+    if (monitorInterval !== undefined) {
+      setMonitorInterval(monitorInterval);
+      localStorage.setItem("nsr-monitor-interval", String(monitorInterval));
+    }
   }, []);
+
+  // Auto-scan interval in seconds (0 = off). Persisted across sessions.
+  const [monitorInterval, setMonitorInterval] = useState<number>(() => {
+    try {
+      return Number(localStorage.getItem("nsr-monitor-interval") ?? 0) || 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyVersion, setHistoryVersion] = useState(0);
 
   const [state, setState] = useState<AppState>({
     scanStatus: 'idle',
@@ -44,8 +61,11 @@ function App() {
     theme: 'dark',
   });
 
-  // Previous scan results, used to classify hosts as added/modified/unchanged/removed.
+  // Hosts currently displayed (from the last completed scan) — used as the diff baseline for the next scan.
   const previousHostsRef = useRef<Record<string, HostInfo>>({});
+  // Hosts from the scan BEFORE the current one — what render classifies against.
+  // Kept separate from previousHostsRef so classification survives the success handler.
+  const baselineRef = useRef<Record<string, HostInfo>>({});
 
   // Initialize theme
   useEffect(() => {
@@ -63,6 +83,7 @@ function App() {
         const saved = await getSavedState();
         if (saved && Object.keys(saved).length > 0) {
           previousHostsRef.current = saved;
+          baselineRef.current = saved;
           setState(prev => ({
             ...prev,
             scanResult: {
@@ -118,8 +139,37 @@ function App() {
         scanOptionsRef.current
       );
 
-      // This scan becomes the baseline for the next one.
+      // The hosts shown before this scan are what we diff against now.
+      const baseline = previousHostsRef.current;
+      baselineRef.current = baseline;
       previousHostsRef.current = result.hosts;
+
+      // Record a history entry for the timeline panel.
+      let added = 0, modified = 0, unchanged = 0;
+      for (const [ip, info] of Object.entries(result.hosts)) {
+        const before = baseline[ip];
+        if (!before) {
+          added++;
+          continue;
+        }
+        const samePorts =
+          before.open_ports.length === info.open_ports.length &&
+          before.open_ports.every(p => info.open_ports.includes(p));
+        const sameBanners = Object.entries(info.services).every(
+          ([port, banner]) => before.services[port] === banner
+        );
+        if (samePorts && sameBanners) unchanged++;
+        else modified++;
+      }
+      const removed = Object.keys(baseline).filter(ip => !(ip in result.hosts)).length;
+      recordScan({
+        timestamp: Date.now(),
+        subnet: result.subnet,
+        hostCount: Object.keys(result.hosts).length,
+        durationMs: result.scanTime,
+        added, modified, unchanged, removed,
+      });
+      setHistoryVersion(v => v + 1);
 
       setState(prev => ({
         ...prev,
@@ -145,6 +195,19 @@ function App() {
       }));
     }
   }, []);
+
+  // Auto-scan on an interval when monitoring is enabled. The timer re-arms after
+  // every scan completes (scanStatus change), so scans are spaced by the interval.
+  const scanStatusRef = useRef(state.scanStatus);
+  scanStatusRef.current = state.scanStatus;
+
+  useEffect(() => {
+    if (!monitorInterval || monitorInterval <= 0) return;
+    const id = setTimeout(() => {
+      if (scanStatusRef.current !== 'scanning') startScan();
+    }, monitorInterval * 1000);
+    return () => clearTimeout(id);
+  }, [monitorInterval, state.scanStatus, startScan]);
 
   const stopScan = useCallback(async () => {
     try {
@@ -180,7 +243,7 @@ function App() {
   // what changed. Hosts present before but missing now are reported as removed.
   const hosts: HostState[] = (() => {
     if (!scanResult) return [];
-    const previous = previousHostsRef.current;
+    const previous = baselineRef.current;
     const lastSeen = Date.now();
 
     const classify = (ip: string, info: HostInfo): HostState => {
@@ -237,6 +300,8 @@ function App() {
         onThemeToggle={toggleTheme}
         totalHosts={totalHosts}
         scannedHosts={scannedHosts}
+        monitorInterval={monitorInterval}
+        onOpenHistory={() => setHistoryOpen(true)}
       />
       
       <div className="flex-1 flex overflow-hidden">
@@ -286,8 +351,15 @@ function App() {
         open={settingsOpen}
         initialPorts={scanOptions.ports ?? null}
         initialSubnet={scanOptions.subnet ?? null}
+        initialMonitorInterval={monitorInterval}
         onClose={() => setSettingsOpen(false)}
         onSave={updateScanOptions}
+      />
+
+      <HistoryPanel
+        open={historyOpen}
+        version={historyVersion}
+        onClose={() => setHistoryOpen(false)}
       />
     </div>
   );

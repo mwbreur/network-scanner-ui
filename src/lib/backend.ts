@@ -66,6 +66,21 @@ function demoMac(lastOctet: number): string {
   return `02:${hex((lastOctet * 7) % 256)}:${hex(lastOctet)}:4e:${hex((lastOctet * 13) % 256)}:${hex(lastOctet + 1)}`;
 }
 
+// Synthetic TLS cert details for hosts that serve HTTPS, so the demo shows the
+// same panel as the desktop app. Deterministic per host: expiry is derived from
+// the last octet so it stays stable between renders.
+function demoTls(lastOctet: number): import("@/types").TlsInfo {
+  const days = (lastOctet * 37) % 400 - 20; // some expiring soon, some fresh
+  const now = Math.floor(Date.now() / 1000);
+  const notAfter = now + days * 86400;
+  return {
+    subject: `CN=192.168.1.${lastOctet}`,
+    not_before: now - 200 * 86400,
+    not_after: notAfter,
+    days_remaining: Math.floor((notAfter - now) / 86400),
+  };
+}
+
 let stopRequested = false;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -94,11 +109,13 @@ async function mockScan(
         ? device.ports.filter(([port]) => portFilter.has(port))
         : device.ports;
       if (ports.length > 0) {
+        const hasHttps = ports.some(([port]) => port === 443 || port === 8443);
         hosts[ip] = {
           open_ports: ports.map(([port]) => port),
           services: Object.fromEntries(ports.map(([port, banner]) => [String(port), banner])),
           hostname: DEMO_HOSTNAMES[ip] ?? null,
           mac: demoMac(i),
+          tls: hasHttps ? demoTls(i) : null,
         };
       }
     }

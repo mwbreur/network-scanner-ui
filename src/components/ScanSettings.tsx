@@ -10,8 +10,9 @@ interface ScanSettingsProps {
   open: boolean;
   initialPorts: number[] | null; // null = defaults
   initialSubnet: string | null; // null = auto-detect local /24
+  initialMonitorInterval: number; // seconds between scans, 0 = off
   onClose: () => void;
-  onSave: (ports: number[] | null, subnet: string | null) => void;
+  onSave: (ports: number[] | null, subnet: string | null, monitorInterval: number) => void;
 }
 
 function parsePorts(input: string): { ports: number[] | null } | { error: string } {
@@ -31,18 +32,20 @@ function parsePorts(input: string): { ports: number[] | null } | { error: string
   return { ports: [...seen].sort((a, b) => a - b) };
 }
 
-export function ScanSettings({ open, initialPorts, initialSubnet, onClose, onSave }: ScanSettingsProps) {
+export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitorInterval, onClose, onSave }: ScanSettingsProps) {
   const [portsText, setPortsText] = useState("");
   const [subnetText, setSubnetText] = useState("");
+  const [monitorInterval, setMonitorInterval] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
       setPortsText(initialPorts ? initialPorts.join(", ") : DEFAULT_PORTS.join(", "));
       setSubnetText(initialSubnet ?? "");
+      setMonitorInterval(initialMonitorInterval);
       setError(null);
     }
-  }, [open, initialPorts, initialSubnet]);
+  }, [open, initialPorts, initialSubnet, initialMonitorInterval]);
 
   useEffect(() => {
     if (!open) return;
@@ -62,7 +65,7 @@ export function ScanSettings({ open, initialPorts, initialSubnet, onClose, onSav
       return;
     }
     const subnet = subnetText.trim() || null;
-    onSave(parsed.ports, subnet);
+    onSave(parsed.ports, subnet, monitorInterval);
     onClose();
   };
 
@@ -115,12 +118,31 @@ export function ScanSettings({ open, initialPorts, initialSubnet, onClose, onSav
               e.g. 192.168.1 or 10.0.5.0/24
             </p>
           </div>
+          <div>
+            <label htmlFor="scan-monitor" className="text-sm font-medium">
+              Auto-scan interval
+            </label>
+            <select
+              id="scan-monitor"
+              value={monitorInterval}
+              onChange={(e) => setMonitorInterval(Number(e.target.value))}
+              className="mt-1.5 w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-primary/50 focus:outline-none"
+            >
+              <option value={0}>Off</option>
+              <option value={60}>Every minute</option>
+              <option value={300}>Every 5 minutes</option>
+              <option value={900}>Every 15 minutes</option>
+            </select>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Re-scans automatically after each scan finishes.
+            </p>
+          </div>
         </div>
 
         <div className="mt-6 flex items-center justify-between">
           <Button
             variant="ghost"
-            onClick={() => { setPortsText(DEFAULT_PORTS.join(", ")); setSubnetText(""); setError(null); }}
+            onClick={() => { setPortsText(DEFAULT_PORTS.join(", ")); setSubnetText(""); setMonitorInterval(0); setError(null); }}
           >
             Reset defaults
           </Button>

@@ -12,7 +12,9 @@ interface HeaderProps {
   onScan: () => void;
   onStop: () => void;
   onOpenSettings: () => void;
+  onOpenHistory: () => void;
   onExport: (format: "csv" | "json") => void;
+  monitorInterval?: number; // seconds between scans, 0 = off
   isDark: boolean;
   isDemo?: boolean;
   onThemeToggle: () => void;
@@ -27,7 +29,9 @@ export function Header({
   onScan,
   onStop,
   onOpenSettings,
+  onOpenHistory,
   onExport,
+  monitorInterval = 0,
   isDark,
   isDemo = false,
   onThemeToggle,
@@ -75,6 +79,14 @@ export function Header({
                   <span>{scannedHosts}/{totalHosts}</span>
                 </Badge>
               </div>
+              {monitorInterval > 0 && (
+                <Badge variant="outline" className="gap-1 px-2 py-0.5 text-amber-600 dark:text-amber-400" title={`Auto-scan every ${Math.round(monitorInterval / 60)} minute${monitorInterval >= 120 ? "s" : ""}`}>
+                  <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  {monitorInterval >= 60 ? `${Math.round(monitorInterval / 60)}m` : `${monitorInterval}s`}
+                </Badge>
+              )}
               <Separator orientation="vertical" className="h-4" />
               <span className="text-muted-foreground">Subnet: </span>
               <code className="font-mono text-xs px-2 py-1 rounded bg-secondary">{subnet}</code>
@@ -84,6 +96,18 @@ export function Header({
             </div>
             
             <div className="flex items-center gap-2">
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={onOpenHistory}
+                aria-label="Scan history"
+                title="Scan history"
+              >
+                <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              </Button>
+
               <Button
                 variant="ghost"
                 size="icon"

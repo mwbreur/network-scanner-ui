@@ -28,7 +28,7 @@ export function exportHosts(hosts: HostState[], format: "csv" | "json") {
     return;
   }
 
-  const header = ["ip", "hostname", "mac", "status", "last_seen", "open_ports", "services"];
+  const header = ["ip", "hostname", "mac", "status", "last_seen", "open_ports", "tls", "services"];
   const rows = hosts.map((host) => {
     const services = Object.entries(host.info.services)
       .map(([port, banner]) => `${port}: ${banner.replace(/\s+/g, " ").trim()}`)
@@ -40,6 +40,7 @@ export function exportHosts(hosts: HostState[], format: "csv" | "json") {
       host.status,
       new Date(host.lastSeen).toISOString(),
       host.info.open_ports.join(" "),
+      host.info.tls ? `${host.info.tls.subject} (expires in ${host.info.tls.days_remaining}d)` : "",
       services,
     ]
       .map(csvEscape)

@@ -9,6 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tauri::{AppHandle, Emitter, State};
 
 mod discovery;
+mod tls;
 
 const PORTS_TO_SCAN: &[u16] = &[22, 80, 443, 445, 3389, 8080];
 const MAX_PORTS: usize = 256;
@@ -22,6 +23,8 @@ pub struct HostInfo {
     pub hostname: Option<String>,
     #[serde(default)]
     pub mac: Option<String>,
+    #[serde(default)]
+    pub tls: Option<tls::TlsInfo>,
 }
 
 #[derive(serde::Serialize, Clone, Debug)]
@@ -189,6 +192,7 @@ async fn scan_host(ip: Ipv4Addr, ports: &[u16]) -> Option<(String, HostInfo)> {
                 services,
                 hostname: None,
                 mac: None,
+                tls: None,
             },
         ))
     } else {
@@ -215,15 +219,16 @@ async fn start_scan(
         .as_millis() as u64;
     let started = Instant::now();
 
-    let mut scan_state = state.lock().map_err(|e| e.to_string())?;
+    {
+        let mut scan_state = state.lock().map_err(|e| e.to_string())?;
 
-    if scan_state.is_scanning {
-        return Err("Scan already in progress".to_string());
+        if scan_state.is_scanning {
+            return Err("Scan already in progress".to_string());
+        }
+
+        scan_state.is_scanning = true;
+        scan_state.should_stop = false;
     }
-
-    scan_state.is_scanning = true;
-    scan_state.should_stop = false;
-    drop(scan_state);
 
     let local_ip = match get_local_ip() {
         Some(ip) => ip,
@@ -256,6 +261,7 @@ async fn start_scan(
             continue;
         }
         let target_ip = Ipv4Addr::new(prefix[0], prefix[1], prefix[2], i);
+        let ports = ports.clone();
         tasks.spawn(async move {
             let result = scan_host(target_ip, &ports).await;
             (target_ip.to_string(), result)
@@ -332,6 +338,30 @@ async fn start_scan(
         if let Ok((ip, Some(hostname))) = resolved {
             if let Some(info) = current_state.get_mut(&ip) {
                 info.hostname = Some(hostname);
+            }
+        }
+    }
+
+    // Probe TLS certificates for hosts with port 443 open (parallel, short timeout).
+    // A failed or unavailable probe leaves tls as None rather than aborting the scan.
+    let tls_jobs: Vec<_> = current_state
+        .iter()
+        .filter(|(_, info)| info.open_ports.contains(&443))
+        .map(|(ip, _)| {
+            let ip = ip.clone();
+            tokio::spawn(async move {
+                let result = match ip.parse::<Ipv4Addr>() {
+                    Ok(addr) => tls::inspect_cert(addr, 443).await,
+                    Err(_) => None,
+                };
+                (ip, result)
+            })
+        })
+        .collect();
+    for job in futures::future::join_all(tls_jobs).await {
+        if let Ok((ip, Some(info))) = job {
+            if let Some(host) = current_state.get_mut(&ip) {
+                host.tls = Some(info);
             }
         }
     }
