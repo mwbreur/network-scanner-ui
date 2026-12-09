@@ -69,71 +69,109 @@ pub async fn inspect_cert(ip: std::net::Ipv4Addr, port: u16) -> Option<TlsInfo> 
 }
 
 // ---------------------------------------------------------------------------
-// Minimal DER parsing (no x509 crate): find the validity Time pair inside a cert.
+// Minimal, structure-aware DER parsing (no x509 crate).
 // ---------------------------------------------------------------------------
 
-/// Skip one TLV header; returns the slice positioned at the value content.
-fn skip_tlv_header(input: &[u8]) -> Option<&[u8]> {
-    if input.is_empty() {
+/// Read one definite-length DER TLV and return (tag, value, remaining input).
+/// Rejects indefinite, truncated, overlong and non-minimal length encodings.
+fn read_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    if input.len() < 2 {
         return None;
     }
-    match input.get(1)? {
-        0x80 => None, // indefinite length — not expected in certs
-        &len_byte if len_byte < 0x80 => Some(&input[2..]),
-        _ => {
-            let n = (input[1] & 0x7F) as usize;
-            if input.len() < 2 + n {
-                return None;
-            }
-            Some(&input[2 + n..])
+    let tag = input[0];
+    let first_len = input[1];
+    let (length, header_len) = if first_len & 0x80 == 0 {
+        (usize::from(first_len), 2usize)
+    } else {
+        let n = usize::from(first_len & 0x7f);
+        if n == 0 || n > std::mem::size_of::<usize>() || input.len() < 2 + n || input[2] == 0 {
+            return None;
         }
+        let mut length = 0usize;
+        for byte in &input[2..2 + n] {
+            length = length.checked_mul(256)?.checked_add(usize::from(*byte))?;
+        }
+        if length < 128 {
+            return None;
+        }
+        (length, 2 + n)
+    };
+    let end = header_len.checked_add(length)?;
+    if end > input.len() {
+        return None;
     }
+    Some((tag, &input[header_len..end], &input[end..]))
 }
 
-/// Walk into: SEQUENCE(cert) -> SEQUENCE(tbsCertificate), then scan the tbs
-/// content for the first two consecutive Time fields (UTCTime 0x17 /
-/// GeneralizedTime 0x18). Robust enough for real certs; None rather than garbage.
+/// Locate the exact validity and subject fields in an X.509 Certificate.
+/// Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signatureValue }
+/// TBSCertificate ::= SEQUENCE { version?, serial, signature, issuer, validity, subject, ... }
+fn certificate_fields(der: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (tag, certificate, tail) = read_tlv(der)?;
+    if tag != 0x30 || !tail.is_empty() {
+        return None;
+    }
+    let (tag, tbs, _) = read_tlv(certificate)?;
+    if tag != 0x30 {
+        return None;
+    }
+
+    let mut fields = tbs;
+    if fields.first() == Some(&0xa0) {
+        fields = read_tlv(fields)?.2; // optional explicit version
+    }
+    let (tag, _, rest) = read_tlv(fields)?;
+    if tag != 0x02 {
+        return None;
+    }
+    let (tag, _, rest) = read_tlv(rest)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let (tag, _, rest) = read_tlv(rest)?; // issuer
+    if tag != 0x30 {
+        return None;
+    }
+    let (tag, validity, rest) = read_tlv(rest)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let (tag, subject, _) = read_tlv(rest)?;
+    if tag != 0x30 {
+        return None;
+    }
+    Some((validity, subject))
+}
+
+/// Parse the two Time values from the actual TBSCertificate validity sequence.
 fn parse_validity(der: &[u8]) -> Option<(i64, i64)> {
-    let cert_body = skip_tlv_header(der)?; // into outer SEQUENCE value
-    let tbs_body = skip_tlv_header(cert_body)?; // into tbsCertificate SEQUENCE value
-
-    let bytes = tbs_body;
-    let mut i = 0usize;
-    while i + 2 < bytes.len() {
-        if !matches!(bytes[i], 0x17 | 0x18) {
-            i += 1;
-            continue;
-        }
-        let len = bytes[i + 1] as usize;
-        if len < 13 || i + 2 + len > bytes.len() {
-            i += 1;
-            continue;
-        }
-        let j = i + 2 + len;
-        if j + 2 >= bytes.len() || !matches!(bytes[j], 0x17 | 0x18) {
-            i += 1;
-            continue;
-        }
-        let len2 = bytes[j + 1] as usize;
-        if len2 < 13 || j + 2 + len2 > bytes.len() {
-            i += 1;
-            continue;
-        }
-        let t1 = &bytes[i + 2..j];
-        let t2 = &bytes[j + 2..j + 2 + len2];
-        if let (Some(a), Some(b)) = (parse_time(t1), parse_time(t2)) {
-            // notBefore < notAfter always; swap defensively.
-            return Some(if a < b { (a, b) } else { (b, a) });
-        }
-        i += 1;
+    let (validity, _) = certificate_fields(der)?;
+    let (tag1, before, rest) = read_tlv(validity)?;
+    let (tag2, after, tail) = read_tlv(rest)?;
+    if !matches!(tag1, 0x17 | 0x18)
+        || !matches!(tag2, 0x17 | 0x18)
+        || !tail.is_empty()
+    {
+        return None;
     }
-    None
+    let not_before = parse_time(before)?;
+    let not_after = parse_time(after)?;
+    if not_before >= not_after {
+        return None;
+    }
+    Some((not_before, not_after))
 }
 
-/// Parse "YYMMDDHHMMSSZ" (UTCTime) or "YYYYMMDDHHMMSSZ" (GeneralizedTime).
+/// Parse RFC 5280 UTCTime (YYMMDDHHMMSSZ) or GeneralizedTime (YYYYMMDDHHMMSSZ).
 fn parse_time(raw: &[u8]) -> Option<i64> {
     let text = std::str::from_utf8(raw).ok()?;
-    let digits: String = text.trim_end_matches('Z').chars().filter(char::is_ascii_digit).collect();
+    if !text.ends_with('Z') {
+        return None;
+    }
+    let digits = &text[..text.len().checked_sub(1)?];
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let (year, rest) = if digits.len() == 12 {
         let y: i64 = digits[..2].parse().ok()?;
         (if y >= 50 { 1900 + y } else { 2000 + y }, &digits[2..])
@@ -144,50 +182,76 @@ fn parse_time(raw: &[u8]) -> Option<i64> {
     };
     let month: i64 = rest.get(..2)?.parse().ok()?;
     let day: i64 = rest.get(2..4)?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let hour: i64 = rest.get(4..6)?.parse().ok()?;
+    let minute: i64 = rest.get(6..8)?.parse().ok()?;
+    let second: i64 = rest.get(8..10)?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute) || !(0..=59).contains(&second)
+    {
         return None;
     }
-    let hour: i64 = rest.get(4..6).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let min: i64 = rest.get(6..8).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let sec: i64 = rest.get(8..10).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=days_in_month).contains(&day) {
+        return None;
+    }
 
-    // Days-from-civil algorithm (Howard Hinnant). The year is adjusted back by
-    // one for January/February so the era arithmetic lines up with March–December.
+    // Days-from-civil algorithm (Howard Hinnant).
     let y = if month <= 2 { year - 1 } else { year };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
     let mp = (month + 9) % 12;
-    let doy = (mp * 306 + 5) / 10 + day - 1;
+    let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
-    Some(days * 86400 + hour * 3600 + min * 60 + sec)
+    Some(days * 86400 + hour * 3600 + minute * 60 + second)
 }
 
-/// Best-effort subject CN from DER: find the first PrintableString/Set-Sequence
-/// structure containing a dotted or single-label name. Falls back to "(unnamed)".
+/// Extract the subject CN from the subject Name only (not the issuer Name).
 fn render_subject(der: &[u8]) -> String {
-    // X.501 Name attributes appear as SEQUENCE { OID, SET { value } }. CN is OID
-    // 2.5.4.3 (bytes 55 04 03). Scan for that OID and take the following string.
-    let oid_cn = [0x06, 0x03, 0x55, 0x04, 0x03];
-    for i in 0..der.len().saturating_sub(oid_cn.len() + 8) {
-        if der[i..].starts_with(&oid_cn) {
-            // After the OID: typically 0x0C (PrintableString) or 0x13/0x0C inside SET.
-            let mut j = i + oid_cn.len();
-            // skip optional SET wrapper bytes until a string tag
-            while j < der.len() && !matches!(der[j], 0x0C | 0x13 | 0x1E) {
-                j += 1;
-                if j - i > 20 { break; }
+    let Some((_, subject)) = certificate_fields(der) else {
+        return "(unnamed)".to_string();
+    };
+    const OID_CN: &[u8] = &[0x55, 0x04, 0x03];
+    let mut rdns = subject;
+    while !rdns.is_empty() {
+        let Some((tag, set, rest)) = read_tlv(rdns) else { break };
+        if tag != 0x31 {
+            break;
+        }
+        let mut attributes = set;
+        while !attributes.is_empty() {
+            let Some((tag, attribute, next_attribute)) = read_tlv(attributes) else { break };
+            if tag != 0x30 {
+                break;
             }
-            if j < der.len() {
-                let Some(&len) = der.get(j + 1) else { continue };
-                let len = len as usize;
-                if let Some(text) = der.get(j + 2..j + 2 + len).map(|b| String::from_utf8_lossy(b).into_owned()) {
-                    if !text.is_empty() && text.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
-                        return format!("CN={text}");
+            if let Some((oid_tag, oid, value_tlv)) = read_tlv(attribute) {
+                if oid_tag == 0x06 && oid == OID_CN {
+                    if let Some((value_tag, value, _)) = read_tlv(value_tlv) {
+                        let text = match value_tag {
+                            0x0c | 0x13 | 0x16 => String::from_utf8_lossy(value).into_owned(),
+                            0x1e if value.len() % 2 == 0 => {
+                                let units = value.chunks_exact(2)
+                                    .map(|pair| u16::from_be_bytes([pair[0], pair[1]]));
+                                String::from_utf16_lossy(&units.collect::<Vec<_>>())
+                            }
+                            _ => String::new(),
+                        };
+                        if !text.is_empty() && text.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+                            return format!("CN={text}");
+                        }
                     }
                 }
             }
+            attributes = next_attribute;
         }
+        rdns = rest;
     }
     "(unnamed)".to_string()
 }
@@ -228,9 +292,16 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAny {
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
         vec![
-            rustls::SignatureScheme::RSA_PKCS1_SHA256,
+            rustls::SignatureScheme::RSA_PSS_SHA256,
+            rustls::SignatureScheme::RSA_PSS_SHA384,
+            rustls::SignatureScheme::RSA_PSS_SHA512,
             rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
+            rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
+            rustls::SignatureScheme::ECDSA_NISTP521_SHA512,
             rustls::SignatureScheme::ED25519,
+            rustls::SignatureScheme::RSA_PKCS1_SHA256,
+            rustls::SignatureScheme::RSA_PKCS1_SHA384,
+            rustls::SignatureScheme::RSA_PKCS1_SHA512,
         ]
     }
 }
@@ -238,50 +309,94 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAny {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustls::client::danger::ServerCertVerifier;
 
-    #[test]
-    fn parses_utctime_and_generalized() {
-        // Known anchors: 1970-01-01T00:00Z == 0, 2026-01-01T00:00Z == 1767225600.
-        assert_eq!(parse_time(b"700101000000Z").unwrap(), 0);
-        let t = parse_time(b"261209000000Z").unwrap(); // UTCTime 2026-12-09
-        assert_eq!(t, 1_796_774_400); // 2026-12-09T00:00Z (ground truth)
-        assert!(t > 1_760_000_000); // after Jan 2026
-        let g = parse_time(b"20261209000000Z").unwrap(); // GeneralizedTime
-        assert_eq!(t, g);
-        assert!(parse_time(b"garbage").is_none());
-        assert!(parse_time(b"261399000000Z").is_none()); // month 13 rejected
+    fn der_tlv(tag: u8, value: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        if value.len() < 128 {
+            out.push(value.len() as u8);
+        } else {
+            let bytes = value.len().to_be_bytes();
+            let first = bytes.iter().position(|b| *b != 0).unwrap();
+            let encoded = &bytes[first..];
+            out.push(0x80 | encoded.len() as u8);
+            out.extend_from_slice(encoded);
+        }
+        out.extend_from_slice(value);
+        out
+    }
+
+    fn der_sequence(value: &[u8]) -> Vec<u8> {
+        der_tlv(0x30, value)
+    }
+
+    fn der_name(cn: &str) -> Vec<u8> {
+        let mut attribute = der_tlv(0x06, &[0x55, 0x04, 0x03]);
+        attribute.extend_from_slice(&der_tlv(0x0c, cn.as_bytes()));
+        let attribute = der_tlv(0x30, &attribute);
+        let set = der_tlv(0x31, &attribute);
+        der_sequence(&set)
+    }
+
+    fn synthetic_cert(issuer_cn: &str, subject_cn: &str) -> Vec<u8> {
+        let serial = der_tlv(0x02, &[1]);
+        let signature = der_sequence(&[]);
+        let issuer = der_name(issuer_cn);
+        let mut validity = der_tlv(0x17, b"260101000000Z");
+        validity.extend_from_slice(&der_tlv(0x17, b"311231235959Z"));
+        let validity = der_sequence(&validity);
+        let subject = der_name(subject_cn);
+        let subject_public_key_info = der_sequence(&[]);
+        let mut tbs = serial;
+        tbs.extend_from_slice(&signature);
+        tbs.extend_from_slice(&issuer);
+        tbs.extend_from_slice(&validity);
+        tbs.extend_from_slice(&subject);
+        tbs.extend_from_slice(&subject_public_key_info);
+        let tbs = der_sequence(&tbs);
+        let mut certificate = tbs;
+        certificate.extend_from_slice(&der_sequence(&[]));
+        certificate.extend_from_slice(&der_tlv(0x03, &[0]));
+        der_sequence(&certificate)
     }
 
     #[test]
-    fn finds_validity_in_synthetic_cert() {
-        let t1 = [0x17u8, 13];
-        let mut tbs_content: Vec<u8> = vec![0x02, 0x01, 0x02]; // INTEGER 2 (serial-ish filler)
-        tbs_content.extend_from_slice(&t1);
-        tbs_content.extend_from_slice(b"260101000000Z");
-        tbs_content.extend_from_slice(&t1);
-        tbs_content.extend_from_slice(b"311231235959Z");
-        // DER length encoding: >= 128 bytes uses long form (0x81 + one byte).
-        fn der_len(content_len: usize) -> Vec<u8> {
-            if content_len < 128 {
-                vec![content_len as u8]
-            } else {
-                vec![0x81, content_len as u8]
-            }
-        }
-        let mut tbs = vec![0x30];
-        tbs.extend_from_slice(&der_len(tbs_content.len()));
-        tbs.extend_from_slice(&tbs_content);
-        let mut der = vec![0x30];
-        der.extend_from_slice(&der_len(tbs.len()));
-        der.extend_from_slice(&tbs);
+    fn parses_utctime_and_generalized() {
+        assert_eq!(parse_time(b"700101000000Z").unwrap(), 0);
+        let t = parse_time(b"261209000000Z").unwrap();
+        assert_eq!(t, 1_796_774_400);
+        assert_eq!(t, parse_time(b"20261209000000Z").unwrap());
+        assert!(parse_time(b"garbage").is_none());
+        assert!(parse_time(b"261399000000Z").is_none());
+        assert!(parse_time(b"260230000000Z").is_none()); // February 30
+        assert!(parse_time(b"261231240000Z").is_none()); // hour 24
+        assert!(parse_time(b"261231235960Z").is_none()); // second 60
+        assert!(parse_time(b"261231235959+0000").is_none()); // RFC 5280 requires Z
+    }
 
-        println!("DER: {:02x?}", der);
-        let (a, b) = parse_validity(&der).expect("should find validity");
-        println!("parsed a={} b={}", a, b);
-        assert!(a < b);
-        // 2026-01-01 and 2031-12-31 sanity bounds
-        // 2026-01-01T00:00Z = 1767225600; upper bound mid-2026.
-        assert!(a > 1_767_000_000 && a < 1_783_000_000);
+    #[test]
+    fn reads_validity_and_subject_from_their_x509_fields() {
+        let der = synthetic_cert("Issuer CA", "example.test");
+        let (not_before, not_after) = parse_validity(&der).expect("should find X.509 validity");
+        assert!(not_before < not_after);
+        assert!(not_before > 1_767_000_000 && not_before < 1_783_000_000);
+        // The issuer CN appears earlier in the certificate; the UI must show the subject CN.
+        assert_eq!(render_subject(&der), "CN=example.test");
+    }
+
+    #[test]
+    fn rejects_invalid_or_malformed_certificate_structure() {
+        assert!(parse_validity(&[0x30, 0x00]).is_none());
+        assert!(parse_validity(b"not a cert").is_none());
+        assert_eq!(render_subject(b"not a cert"), "(unnamed)");
+    }
+
+    #[test]
+    fn advertises_common_server_signature_schemes() {
+        let schemes = AcceptAny.supported_verify_schemes();
+        assert!(schemes.contains(&rustls::SignatureScheme::RSA_PSS_SHA256));
+        assert!(schemes.contains(&rustls::SignatureScheme::ECDSA_NISTP384_SHA384));
+        assert!(schemes.contains(&rustls::SignatureScheme::RSA_PKCS1_SHA256));
     }
 
     #[test]
