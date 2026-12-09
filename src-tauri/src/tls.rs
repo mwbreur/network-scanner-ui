@@ -310,49 +310,92 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAny {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_utctime_and_generalized() {
-        // Known anchors: 1970-01-01T00:00Z == 0, 2026-01-01T00:00Z == 1767225600.
-        assert_eq!(parse_time(b"700101000000Z").unwrap(), 0);
-        let t = parse_time(b"261209000000Z").unwrap(); // UTCTime 2026-12-09
-        assert_eq!(t, 1_796_774_400); // 2026-12-09T00:00Z (ground truth)
-        assert!(t > 1_760_000_000); // after Jan 2026
-        let g = parse_time(b"20261209000000Z").unwrap(); // GeneralizedTime
-        assert_eq!(t, g);
-        assert!(parse_time(b"garbage").is_none());
-        assert!(parse_time(b"261399000000Z").is_none()); // month 13 rejected
+    fn der_tlv(tag: u8, value: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        if value.len() < 128 {
+            out.push(value.len() as u8);
+        } else {
+            let bytes = value.len().to_be_bytes();
+            let first = bytes.iter().position(|b| *b != 0).unwrap();
+            let encoded = &bytes[first..];
+            out.push(0x80 | encoded.len() as u8);
+            out.extend_from_slice(encoded);
+        }
+        out.extend_from_slice(value);
+        out
+    }
+
+    fn der_sequence(value: &[u8]) -> Vec<u8> {
+        der_tlv(0x30, value)
+    }
+
+    fn der_name(cn: &str) -> Vec<u8> {
+        let mut attribute = der_tlv(0x06, &[0x55, 0x04, 0x03]);
+        attribute.extend_from_slice(&der_tlv(0x0c, cn.as_bytes()));
+        let attribute = der_tlv(0x30, &attribute);
+        let set = der_tlv(0x31, &attribute);
+        der_sequence(&set)
+    }
+
+    fn synthetic_cert(issuer_cn: &str, subject_cn: &str) -> Vec<u8> {
+        let serial = der_tlv(0x02, &[1]);
+        let signature = der_sequence(&[]);
+        let issuer = der_name(issuer_cn);
+        let mut validity = der_tlv(0x17, b"260101000000Z");
+        validity.extend_from_slice(&der_tlv(0x17, b"311231235959Z"));
+        let validity = der_sequence(&validity);
+        let subject = der_name(subject_cn);
+        let subject_public_key_info = der_sequence(&[]);
+        let mut tbs = serial;
+        tbs.extend_from_slice(&signature);
+        tbs.extend_from_slice(&issuer);
+        tbs.extend_from_slice(&validity);
+        tbs.extend_from_slice(&subject);
+        tbs.extend_from_slice(&subject_public_key_info);
+        let tbs = der_sequence(&tbs);
+        let mut certificate = tbs;
+        certificate.extend_from_slice(&der_sequence(&[]));
+        certificate.extend_from_slice(&der_tlv(0x03, &[0]));
+        der_sequence(&certificate)
     }
 
     #[test]
-    fn finds_validity_in_synthetic_cert() {
-        let t1 = [0x17u8, 13];
-        let mut tbs_content: Vec<u8> = vec![0x02, 0x01, 0x02]; // INTEGER 2 (serial-ish filler)
-        tbs_content.extend_from_slice(&t1);
-        tbs_content.extend_from_slice(b"260101000000Z");
-        tbs_content.extend_from_slice(&t1);
-        tbs_content.extend_from_slice(b"311231235959Z");
-        // DER length encoding: >= 128 bytes uses long form (0x81 + one byte).
-        fn der_len(content_len: usize) -> Vec<u8> {
-            if content_len < 128 {
-                vec![content_len as u8]
-            } else {
-                vec![0x81, content_len as u8]
-            }
-        }
-        let mut tbs = vec![0x30];
-        tbs.extend_from_slice(&der_len(tbs_content.len()));
-        tbs.extend_from_slice(&tbs_content);
-        let mut der = vec![0x30];
-        der.extend_from_slice(&der_len(tbs.len()));
-        der.extend_from_slice(&tbs);
+    fn parses_utctime_and_generalized() {
+        assert_eq!(parse_time(b"700101000000Z").unwrap(), 0);
+        let t = parse_time(b"261209000000Z").unwrap();
+        assert_eq!(t, 1_796_774_400);
+        assert_eq!(t, parse_time(b"20261209000000Z").unwrap());
+        assert!(parse_time(b"garbage").is_none());
+        assert!(parse_time(b"261399000000Z").is_none());
+        assert!(parse_time(b"260230000000Z").is_none()); // February 30
+        assert!(parse_time(b"261231240000Z").is_none()); // hour 24
+        assert!(parse_time(b"261231235960Z").is_none()); // second 60
+        assert!(parse_time(b"261231235959+0000").is_none()); // RFC 5280 requires Z
+    }
 
-        println!("DER: {:02x?}", der);
-        let (a, b) = parse_validity(&der).expect("should find validity");
-        println!("parsed a={} b={}", a, b);
-        assert!(a < b);
-        // 2026-01-01 and 2031-12-31 sanity bounds
-        // 2026-01-01T00:00Z = 1767225600; upper bound mid-2026.
-        assert!(a > 1_767_000_000 && a < 1_783_000_000);
+    #[test]
+    fn reads_validity_and_subject_from_their_x509_fields() {
+        let der = synthetic_cert("Issuer CA", "example.test");
+        let (not_before, not_after) = parse_validity(&der).expect("should find X.509 validity");
+        assert!(not_before < not_after);
+        assert!(not_before > 1_767_000_000 && not_before < 1_783_000_000);
+        // The issuer CN appears earlier in the certificate; the UI must show the subject CN.
+        assert_eq!(render_subject(&der), "CN=example.test");
+    }
+
+    #[test]
+    fn rejects_invalid_or_malformed_certificate_structure() {
+        assert!(parse_validity(&[0x30, 0x00]).is_none());
+        assert!(parse_validity(b"not a cert").is_none());
+        assert_eq!(render_subject(b"not a cert"), "(unnamed)");
+    }
+
+    #[test]
+    fn advertises_common_server_signature_schemes() {
+        let schemes = AcceptAny.supported_verify_schemes();
+        assert!(schemes.contains(&rustls::SignatureScheme::RSA_PSS_SHA256));
+        assert!(schemes.contains(&rustls::SignatureScheme::ECDSA_NISTP384_SHA384));
+        assert!(schemes.contains(&rustls::SignatureScheme::RSA_PKCS1_SHA256));
     }
 
     #[test]
