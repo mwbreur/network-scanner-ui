@@ -305,7 +305,7 @@ function App() {
       />
       
       <div className="flex-1 flex overflow-hidden">
-              <div style={{ width: panel.width }} className="flex-shrink-0 border-r border-border flex flex-col min-w-0">
+              <div style={{ width: panel.width }} className="flex-shrink-0 border-r border-border flex flex-col min-w-0 min-h-0">
                 <HostList
                   hosts={hosts}
                   selectedHost={selectedHost}
@@ -326,7 +326,7 @@ function App() {
           className="relative z-10 w-1.5 flex-shrink-0 cursor-col-resize hover:bg-primary/30 focus:bg-primary/40 focus:outline-none active:bg-primary/50"
         />
         
-        <div className="flex-1 flex flex-col min-w-0">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0">
           <HostDetail host={selectedHost} />
         </div>
       </div>

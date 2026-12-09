@@ -83,7 +83,7 @@ interface HostListProps {
 export function HostList({ hosts, selectedHost, onSelectHost, scanStatus }: HostListProps) {
   if (hosts.length === 0) {
     return (
-      <Card className="flex-1 flex flex-col">
+      <Card className="flex-1 flex flex-col min-h-0">
         <CardContent className="flex-1 flex items-center justify-center p-8">
           <div className="text-center">
             <svg className="mx-auto h-12 w-12 text-muted-foreground/50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -130,8 +130,8 @@ export function HostList({ hosts, selectedHost, onSelectHost, scanStatus }: Host
   
   return (
     <Card className="flex-1 flex flex-col min-h-0">
-      <CardContent className="flex-1 p-0">
-        <ScrollArea className="flex-1 p-4">
+      <CardContent className="flex-1 min-h-0 p-0 flex flex-col">
+        <ScrollArea className="flex-1 min-h-0 p-4">
           <div className="space-y-6">
             {renderSection(
               'New Hosts',

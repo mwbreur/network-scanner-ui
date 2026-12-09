@@ -55,7 +55,7 @@ function WakeOnLanButton({ mac }: { mac: string }) {
 export function HostDetail({ host }: HostDetailProps) {
   if (!host) {
     return (
-      <Card className="flex-1 flex flex-col">
+      <Card className="flex-1 flex flex-col min-h-0">
         <CardContent className="flex-1 flex items-center justify-center p-8">
           <div className="text-center">
             <svg className="mx-auto h-12 w-12 text-muted-foreground/50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -76,8 +76,8 @@ export function HostDetail({ host }: HostDetailProps) {
   const services = info.services;
   
   return (
-    <Card className="flex-1 flex flex-col">
-      <CardHeader className="pb-4">
+    <Card className="flex-1 flex flex-col min-h-0">
+      <CardHeader className="pb-4 shrink-0">
         <div className="flex items-center justify-between">
           <div>
             <CardTitle className="flex items-center gap-2">
@@ -113,8 +113,8 @@ export function HostDetail({ host }: HostDetailProps) {
         </div>
       </CardHeader>
       
-      <CardContent className="flex-1 p-0">
-        <ScrollArea className="flex-1 p-4">
+      <CardContent className="flex-1 min-h-0 p-0 flex flex-col">
+        <ScrollArea className="flex-1 min-h-0 p-4">
           <div className="space-y-6">
             <HostTls host={host} />
             {ports.length === 0 ? (
