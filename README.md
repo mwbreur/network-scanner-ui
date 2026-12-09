@@ -51,8 +51,15 @@ On **Start scan** the backend:
 7. **Device intelligence** for every discovered host: MAC address from the kernel
    ARP table (`/proc/net/arp`), and hostname via `/etc/hosts` then reverse DNS —
    a hand-rolled PTR query (no extra dependencies) sent to your local resolver,
-   run in parallel with per-host timeouts.
-8. Hosts with a known MAC get a **Wake-on-LAN** button: one click sends a magic
+   run in parallel with per-host timeouts. Each host also records the **minimum TCP
+   connect latency** observed across its probed ports and a **vendor** attributed from
+   its MAC's OUI prefix (a small built-in table — unknown prefixes show nothing rather
+   than a guess).
+8. Hosts that answer at layer 2 but have no open ports (or were never probed) still
+   appear as devices: the ARP table is scanned after the port sweep and any live host
+   missing from the results is injected with its MAC, so IoT sensors and similar
+   port-less devices show up instead of vanishing.
+9. Hosts with a known MAC get a **Wake-on-LAN** button: one click sends a magic
    packet to the broadcast address.
 
 Results are written to `network_state.json` and reloaded on next launch, so the app
@@ -75,8 +82,12 @@ clock adjustments mid-scan cannot corrupt the reported duration.
 - **Resizable panels** — drag the divider between host list and detail pane;
   width persists, double-click resets, arrow keys work when focused. Open port
   badges wrap onto their own row so nothing is ever clipped.
-- **Export** — CSV or JSON of all discovered hosts (IP, hostname, MAC, status,
-  ports, banners) with one click from the header. Works in demo mode too.
+- **Export** — CSV, JSON or a self-contained HTML report of all discovered hosts
+  (IP, hostname, MAC, vendor, latency, status, ports, banners) with one click from
+  the header. Works in demo mode too.
+- **Scan summary toast** — after each scan completes, a small toast shows what
+  changed: added / modified / unchanged / removed counts. Auto-dismisses after a
+  few seconds or on click.
 - **Scan settings** — custom port list and /24 subnet, validated client- and
   server-side, persisted across sessions.
 

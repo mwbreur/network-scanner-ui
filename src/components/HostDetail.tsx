@@ -94,6 +94,13 @@ export function HostDetail({ host }: HostDetailProps) {
             {info.mac && (
               <p className="mt-1 font-mono text-xs text-muted-foreground">MAC: {info.mac}</p>
             )}
+            {(info.vendor || info.latency_ms != null) && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                {info.vendor && <span>Vendor: {info.vendor}</span>}
+                {info.vendor && info.latency_ms != null && " · "}
+                {info.latency_ms != null && <span>Latency: {info.latency_ms} ms</span>}
+              </p>
+            )}
             <p className="mt-1 text-sm text-muted-foreground">
               Last seen: {new Date(lastSeen).toLocaleString()}
               {previousInfo && (

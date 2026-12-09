@@ -13,7 +13,7 @@ interface HeaderProps {
   onStop: () => void;
   onOpenSettings: () => void;
   onOpenHistory: () => void;
-  onExport: (format: "csv" | "json") => void;
+  onExport: (format: "csv" | "json" | "html") => void;
   monitorInterval?: number; // seconds between scans, 0 = off
   isDark: boolean;
   isDemo?: boolean;
@@ -144,6 +144,12 @@ export function Header({
                     onClick={() => onExport("json")}
                   >
                     JSON
+                  </button>
+                  <button
+                    className="w-full rounded px-3 py-1.5 text-left text-sm hover:bg-accent"
+                    onClick={() => onExport("html")}
+                  >
+                    HTML report
                   </button>
                 </div>
               </details>

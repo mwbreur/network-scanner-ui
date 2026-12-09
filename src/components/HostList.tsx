@@ -62,6 +62,8 @@ function HostCard({ host, isSelected, onClick }: HostCardProps) {
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
             {portCount} port{portCount !== 1 ? 's' : ''} open · {new Date(lastSeen).toLocaleTimeString()}
+            {info.vendor && <> · {info.vendor}</>}
+            {info.latency_ms != null && <> · {info.latency_ms} ms</>}
           </div>
         </div>
       </div>

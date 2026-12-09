@@ -11,6 +11,10 @@ export interface HostInfo {
   hostname?: string | null;
   mac?: string | null;
   tls?: TlsInfo | null;
+  /** Minimum TCP connect latency observed across probed ports (ms). */
+  latency_ms?: number | null;
+  /** Vendor attributed from the MAC OUI prefix; null when unknown. */
+  vendor?: string | null;
 }
 
 export interface HostState {

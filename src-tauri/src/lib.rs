@@ -25,6 +25,12 @@ pub struct HostInfo {
     pub mac: Option<String>,
     #[serde(default)]
     pub tls: Option<tls::TlsInfo>,
+    /// Minimum TCP connect latency observed across the ports probed (milliseconds).
+    #[serde(default)]
+    pub latency_ms: Option<u64>,
+    /// Vendor attributed from the MAC OUI prefix; None when unknown.
+    #[serde(default)]
+    pub vendor: Option<String>,
 }
 
 #[derive(serde::Serialize, Clone, Debug)]
@@ -155,12 +161,16 @@ fn parse_banner_details(port: u16, raw_str: &str) -> String {
 async fn scan_host(ip: Ipv4Addr, ports: &[u16]) -> Option<(String, HostInfo)> {
     let mut open_ports = vec![];
     let mut services = HashMap::new();
+    let mut min_latency_ms: Option<u64> = None;
 
     for &port in ports {
         let addr = SocketAddr::new(IpAddr::V4(ip), port);
 
+        let connect_started = Instant::now();
         if let Ok(Ok(mut stream)) = tokio::time::timeout(Duration::from_millis(150), TcpStream::connect(&addr)).await {
             open_ports.push(port);
+            let latency = connect_started.elapsed().as_millis() as u64;
+            min_latency_ms = Some(min_latency_ms.map_or(latency, |m| m.min(latency)));
 
             // Probe HTTP ports for a banner. Request lines must be CRLF-terminated;
             // the previous literal-newline form embedded source indentation into the
@@ -193,6 +203,8 @@ async fn scan_host(ip: Ipv4Addr, ports: &[u16]) -> Option<(String, HostInfo)> {
                 hostname: None,
                 mac: None,
                 tls: None,
+                latency_ms: min_latency_ms,
+                vendor: None,
             },
         ))
     } else {
@@ -324,6 +336,37 @@ async fn start_scan(
     for (ip, info) in current_state.iter_mut() {
         if let Some(mac) = arp_macs.get(ip) {
             info.mac = Some(mac.clone());
+        }
+    }
+
+    // ARP-based alive-host discovery: any host in the scanned /24 that answered at
+    // layer 2 but has no open ports (or was never probed) still shows up as a device.
+    // This mirrors NetScanner's ping-sweep behaviour without needing ICMP privileges.
+    let local_ip_str = local_ip.to_string();
+    for (ip, mac) in &arp_macs {
+        if ip == &local_ip_str || current_state.contains_key(ip) {
+            continue;
+        }
+        let Ok(addr) = ip.parse::<Ipv4Addr>() else { continue };
+        let octets = addr.octets();
+        if octets[0] != prefix[0] || octets[1] != prefix[1] || octets[2] != prefix[2] {
+            continue; // outside the scanned /24
+        }
+        current_state.insert(ip.clone(), HostInfo {
+            open_ports: vec![],
+            services: HashMap::new(),
+            hostname: None,
+            mac: Some(mac.clone()),
+            tls: None,
+            latency_ms: None,
+            vendor: None,
+        });
+    }
+
+    // Attribute vendors from MAC OUI prefixes (best-effort; unknown -> None).
+    for info in current_state.values_mut() {
+        if let Some(mac) = &info.mac {
+            info.vendor = discovery::vendor_for_mac(mac);
         }
     }
 

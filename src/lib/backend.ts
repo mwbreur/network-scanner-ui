@@ -12,25 +12,43 @@ const DEMO_LOCAL_LAST_OCTET = 50;
 
 // A plausible little home network. Banners mimic what the Rust scanner's
 // parse_banner_details would produce for these ports (22/80/443/445/3389/8080).
-const MOCK_DEVICES: Array<{ ip: string; ports: Array<[number, string]> }> = [
-  { ip: "192.168.1.1", ports: [[80, "HTTP/1.1 302 Found — nginx (router admin)"], [443, "HTTP/1.1 200 OK — nginx"]] },
-  { ip: "192.168.1.2", ports: [[22, "SSH-2.0-OpenSSH_9.6p1 Debian 3"], [443, "HTTP/1.1 200 OK — nginx"] ] },
-  { ip: "192.168.1.10", ports: [[445, "SMB 3.1.1 — Windows 11 Pro workstation"], [3389, "Microsoft Terminal Services (RDP)"]] },
-  { ip: "192.168.1.11", ports: [[445, "SMB 3.1.1 — Windows 10 Pro"], [3389, "Microsoft Terminal Services (RDP)"]] },
-  { ip: "192.168.1.20", ports: [[80, "HTTP/1.1 200 OK — HP LaserJet admin page"], [443, "HTTP/1.1 200 OK — HP LaserJet"]] },
-  { ip: "192.168.1.21", ports: [[80, "HTTP/1.1 200 OK — Epson Web Config"]] },
-  { ip: "192.168.1.30", ports: [[445, "SMB 2.1 — Synology DiskStation NAS"], [80, "HTTP/1.1 301 — DiskStation Manager"], [8080, "HTTP/1.1 200 — Synology Audio Station"]] },
+// OUI prefixes mirror the backend's built-in vendor table (first three bytes of a MAC).
+const OUI_VENDORS: Record<string, string> = {
+  "00:03:93": "Apple",
+  "00:E0:4C": "Realtek Semiconductor",
+  "00:0C:29": "VMware",
+  "08:00:27": "Oracle VirtualBox",
+  "00:15:5D": "Microsoft",
+};
+
+const MOCK_DEVICES: Array<{ ip: string; ports: Array<[number, string]>; oui?: string }> = [
+  { ip: "192.168.1.1", oui: "00:E0:4C", ports: [[80, "HTTP/1.1 302 Found — nginx (router admin)"], [443, "HTTP/1.1 200 OK — nginx"]] },
+  { ip: "192.168.1.2", oui: "00:0C:29", ports: [[22, "SSH-2.0-OpenSSH_9.6p1 Debian 3"], [443, "HTTP/1.1 200 OK — nginx"] ] },
+  { ip: "192.168.1.10", oui: "00:15:5D", ports: [[445, "SMB 3.1.1 — Windows 11 Pro workstation"], [3389, "Microsoft Terminal Services (RDP)"]] },
+  { ip: "192.168.1.11", oui: "00:15:5D", ports: [[445, "SMB 3.1.1 — Windows 10 Pro"], [3389, "Microsoft Terminal Services (RDP)"]] },
+  { ip: "192.168.1.20", oui: "00:E0:4C", ports: [[80, "HTTP/1.1 200 OK — HP LaserJet admin page"], [443, "HTTP/1.1 200 OK — HP LaserJet"]] },
+  { ip: "192.168.1.21", oui: "00:E0:4C", ports: [[80, "HTTP/1.1 200 OK — Epson Web Config"]] },
+  { ip: "192.168.1.30", oui: "00:E0:4C", ports: [[445, "SMB 2.1 — Synology DiskStation NAS"], [80, "HTTP/1.1 301 — DiskStation Manager"], [8080, "HTTP/1.1 200 — Synology Audio Station"]] },
   { ip: "192.168.1.31", ports: [[22, "SSH-2.0-OpenSSH_8.4p1 Raspbian"], [8080, "HTTP/1.1 200 — Pi-hole admin"]] },
   { ip: "192.168.1.40", ports: [[80, "HTTP/1.1 200 OK — LG webOS TV"], [443, "HTTP/1.1 200 OK — LG webOS TV"]] },
   { ip: "192.168.1.41", ports: [[80, "HTTP/1.1 200 OK — Hikvision IP camera"], [8080, "HTTP/1.1 200 — Hikvision IP camera"]] },
   { ip: "192.168.1.42", ports: [[80, "HTTP/1.1 200 OK — Shelly Plus 1PM smart plug"]] },
   { ip: "192.168.1.53", ports: [[443, "HTTP/1.1 200 OK — Proxmox VE"], [80, "HTTP/1.1 301 — Proxmox VE"]] },
-  { ip: "192.168.1.60", ports: [[22, "SSH-2.0-OpenSSH_9.2p1 Ubuntu"], [80, "HTTP/1.1 200 OK — nginx"], [443, "HTTP/1.1 200 OK — nginx"]] },
-  { ip: "192.168.1.99", ports: [[3389, "Microsoft Terminal Services (RDP)"]] },
-  { ip: "192.168.1.100", ports: [[22, "SSH-2.0-OpenSSH_9.2p1"], [445, "SMB 3.1.1 — Windows Server 2022"]] },
+  { ip: "192.168.1.60", oui: "00:0C:29", ports: [[22, "SSH-2.0-OpenSSH_9.2p1 Ubuntu"], [80, "HTTP/1.1 200 OK — nginx"], [443, "HTTP/1.1 200 OK — nginx"]] },
+  { ip: "192.168.1.99", oui: "08:00:27", ports: [[3389, "Microsoft Terminal Services (RDP)"]] },
+  { ip: "192.168.1.100", oui: "00:15:5D", ports: [[22, "SSH-2.0-OpenSSH_9.2p1"], [445, "SMB 3.1.1 — Windows Server 2022"]] },
   { ip: "192.168.1.137", ports: [[80, "HTTP/1.1 200 OK — Home Assistant"]] },
   { ip: "192.168.1.200", ports: [[22, "SSH-2.0-OpenSSH_7.4"], [8080, "HTTP/1.1 200 — OctoPrint"]] },
+  { ip: "192.168.1.25", oui: "00:03:93", ports: [[22, "SSH-2.0-OpenSSH_9.6p1 macOS"], [443, "HTTP/1.1 200 OK — nginx"]] },
   { ip: "192.168.1.250", ports: [[80, "HTTP/1.1 302 — UniFi Network Controller"], [443, "HTTP/1.1 200 OK — UniFi"], [8080, "HTTP/1.1 200 — UniFi"]] },
+];
+
+// ARP-only devices: alive at layer 2 (they answered the ARP sweep) but with no
+// open ports — e.g. an IoT sensor or a smart speaker. The desktop backend discovers
+// these from /proc/net/arp; demo mode mirrors that by injecting them after the scan loop.
+const MOCK_ARP_DEVICES: Array<{ ip: string; oui?: string }> = [
+  { ip: "192.168.1.15", oui: "00:E0:4C" }, // IoT sensor — no open ports
+  { ip: "192.168.1.17", oui: "00:03:93" }, // smart speaker — no open ports
 ];
 
 export interface ScanOptions {
@@ -58,11 +76,19 @@ const DEMO_HOSTNAMES: Record<string, string> = {
   "192.168.1.100": "srv-2022.lan",
   "192.168.1.137": "home-assistant.lan",
   "192.168.1.200": "octoprint.lan",
+  "192.168.1.25": "macbook.lan",
+  "192.168.1.15": "iot-sensor.lan",
+  "192.168.1.17": "smart-speaker.lan",
   "192.168.1.250": "unifi.lan",
 };
 
-function demoMac(lastOctet: number): string {
+function demoMac(lastOctet: number, oui?: string): string {
   const hex = (n: number) => n.toString(16).padStart(2, "0");
+  if (oui) {
+    // Synthetic MAC carrying the device's OUI prefix so vendor attribution
+    // matches what the desktop backend would derive from the same address.
+    return `${oui}:${hex((lastOctet * 7) % 256)}:${hex(lastOctet)}:${hex((lastOctet * 13) % 256)}`;
+  }
   return `02:${hex((lastOctet * 7) % 256)}:${hex(lastOctet)}:4e:${hex((lastOctet * 13) % 256)}:${hex(lastOctet + 1)}`;
 }
 
@@ -110,16 +136,35 @@ async function mockScan(
         : device.ports;
       if (ports.length > 0) {
         const hasHttps = ports.some(([port]) => port === 443 || port === 8443);
+        const mac = demoMac(i, device.oui);
         hosts[ip] = {
           open_ports: ports.map(([port]) => port),
           services: Object.fromEntries(ports.map(([port, banner]) => [String(port), banner])),
           hostname: DEMO_HOSTNAMES[ip] ?? null,
-          mac: demoMac(i),
+          mac,
+          vendor: device.oui ? OUI_VENDORS[device.oui] ?? null : null,
+          latency_ms: (i * 7) % 18 + 1, // deterministic per host, plausible LAN range
           tls: hasHttps ? demoTls(i) : null,
         };
       }
     }
     onProgress({ current, total, currentIp: ip, isScanning: !stopRequested, startTime });
+  }
+
+  // ARP-only devices (no open ports) — same as the desktop backend's layer-2 discovery.
+  for (const device of MOCK_ARP_DEVICES) {
+    if (device.ip === `192.168.1.${DEMO_LOCAL_LAST_OCTET}` || hosts[device.ip]) continue;
+    const lastOctet = parseInt(device.ip.split(".")[3], 10);
+    const mac = demoMac(lastOctet, device.oui);
+    hosts[device.ip] = {
+      open_ports: [],
+      services: {},
+      hostname: DEMO_HOSTNAMES[device.ip] ?? null,
+      mac,
+      vendor: device.oui ? OUI_VENDORS[device.oui] ?? null : null,
+      latency_ms: null,
+      tls: null,
+    };
   }
 
   // Mirror the desktop behaviour: partial results are persisted too.

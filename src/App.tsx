@@ -51,6 +51,8 @@ function App() {
   });
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyVersion, setHistoryVersion] = useState(0);
+  // Summary of the last completed scan, shown as a transient toast.
+  const [scanSummary, setScanSummary] = useState<{ added: number; modified: number; unchanged: number; removed: number } | null>(null);
 
   const [state, setState] = useState<AppState>({
     scanStatus: 'idle',
@@ -125,6 +127,7 @@ function App() {
       error: null,
       selectedHost: null,
     }));
+    setScanSummary(null);
 
     try {
       // Progress arrives via Tauri events on the desktop, or from the
@@ -170,6 +173,7 @@ function App() {
         added, modified, unchanged, removed,
       });
       setHistoryVersion(v => v + 1);
+      setScanSummary({ added, modified, unchanged, removed });
 
       setState(prev => ({
         ...prev,
@@ -195,6 +199,13 @@ function App() {
       }));
     }
   }, []);
+
+  // Auto-dismiss the scan-summary toast after a few seconds.
+  useEffect(() => {
+    if (!scanSummary) return;
+    const id = setTimeout(() => setScanSummary(null), 6000);
+    return () => clearTimeout(id);
+  }, [scanSummary]);
 
   // Auto-scan on an interval when monitoring is enabled. The timer re-arms after
   // every scan completes (scanStatus change), so scans are spaced by the interval.
@@ -331,6 +342,34 @@ function App() {
         </div>
       </div>
       
+      {scanSummary && (
+        <div className="fixed bottom-20 left-4 z-50 w-80 max-w-[calc(100vw-2rem)]">
+          <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-4 shadow-lg animate-slide-up dark:bg-emerald-500/15">
+            <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
+              <svg className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <span className="text-sm font-medium">Scan complete</span>
+              <button
+                onClick={() => setScanSummary(null)}
+                aria-label="Dismiss summary"
+                className="ml-auto rounded p-0.5 text-emerald-600/70 hover:bg-emerald-500/20 hover:text-emerald-600 dark:text-emerald-400/70 dark:hover:text-emerald-300"
+              >
+                <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+            <p className="mt-1.5 text-sm text-foreground">
+              <span className="font-medium text-emerald-600 dark:text-emerald-400">+{scanSummary.added}</span> added ·{' '}
+              <span className="font-medium text-amber-600 dark:text-amber-400">{scanSummary.modified}</span> modified ·{' '}
+              <span className="font-medium text-muted-foreground">{scanSummary.unchanged}</span> unchanged ·{' '}
+              <span className="font-medium text-destructive">−{scanSummary.removed}</span> removed
+            </p>
+          </div>
+        </div>
+      )}
+
       {error && (
         <div className="fixed bottom-20 left-4 right-4 z-50 md:left-auto md:right-4 md:w-96">
           <div className="rounded-lg border border-destructive bg-destructive/10 p-4 text-destructive-foreground shadow-lg animate-slide-up">

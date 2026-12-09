@@ -241,6 +241,40 @@ pub fn send_wol(mac: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Small built-in OUI prefix table (first three bytes of a MAC address, uppercase hex
+/// with colons) covering the most common home-network vendors. Only widely verified
+/// entries are included; unknown prefixes return None rather than a guess. The table is
+/// deliberately small and easy to extend — an unlisted vendor shows nothing, which is
+/// better than a wrong attribution.
+const OUI_TABLE: &[(&str, &str)] = &[
+    ("00:03:93", "Apple"),                      // verified via IEEE registry lookups
+    ("00:E0:4C", "Realtek Semiconductor"),     // verified via IEEE registry lookups
+    ("00:0C:29", "VMware"),                     // widely documented VMware prefix
+    ("08:00:27", "Oracle VirtualBox"),          // widely documented VirtualBox prefix
+    ("00:15:5D", "Microsoft"),                  // widely documented Microsoft prefix
+];
+
+/// Best-effort vendor attribution from a MAC address's OUI (first three bytes).
+/// Returns None for unknown or unparseable addresses — never a guess.
+pub fn vendor_for_mac(mac: &str) -> Option<String> {
+    let cleaned: String = mac
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect::<String>()
+        .to_uppercase();
+    if cleaned.len() < 6 {
+        return None;
+    }
+    let prefix = &cleaned[..6];
+    for (oui, vendor) in OUI_TABLE {
+        let oui_hex: String = oui.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_uppercase();
+        if oui_hex == prefix {
+            return Some(vendor.to_string());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,5 +328,22 @@ mod tests {
     #[test]
     fn builds_reverse_arpa() {
         assert_eq!(reverse_arpa(Ipv4Addr::new(192, 168, 1, 30)), "30.1.168.192.in-addr.arpa");
+    }
+
+    #[test]
+    fn maps_known_oui_prefixes() {
+        assert_eq!(vendor_for_mac("00:03:93:aa:bb:cc"), Some("Apple".to_string()));
+        assert_eq!(vendor_for_mac("00-e0-4c-11-22-33"), Some("Realtek Semiconductor".to_string()));
+        assert_eq!(vendor_for_mac("000C29AABBCCDD"), Some("VMware".to_string()));
+        assert_eq!(vendor_for_mac("08:00:27:aa:bb:cc"), Some("Oracle VirtualBox".to_string()));
+        assert_eq!(vendor_for_mac("00:15:5d:aa:bb:cc"), Some("Microsoft".to_string()));
+    }
+
+    #[test]
+    fn rejects_unknown_or_short_macs() {
+        assert_eq!(vendor_for_mac("ff:ff:ff:aa:bb:cc"), None);
+        assert_eq!(vendor_for_mac("00:03:93"), Some("Apple".to_string())); // short input still matches prefix
+        assert_eq!(vendor_for_mac("not-a-mac"), None);
+        assert_eq!(vendor_for_mac(""), None);
     }
 }
