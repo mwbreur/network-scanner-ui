@@ -116,8 +116,18 @@ async function mockScan(
   options?: ScanOptions
 ): Promise<ScanResult> {
   stopRequested = false;
-  // The demo network is fixed at 192.168.1.0/24; a custom subnet simply finds
-  // nothing here, which mirrors reality well enough for a showcase.
+  // Demo devices are synthetic, but honour the selected /24 so the UI never
+  // implies that results came from a different subnet than the one requested.
+  const rawSubnet = options?.subnet?.trim() || "192.168.1.0/24";
+  const [base, mask = "24"] = rawSubnet.split("/");
+  const octets = base.split(".");
+  if (mask !== "24" || (octets.length !== 3 && octets.length !== 4) ||
+      octets.slice(0, 3).some((part) => !/^\d+$/.test(part) || Number(part) > 255) ||
+      (octets.length === 4 && octets[3] !== "0")) {
+    throw new Error("Demo mode supports /24 subnets such as 192.168.1.0/24");
+  }
+  const prefix = octets.slice(0, 3).join(".");
+  const localIp = `${prefix}.${DEMO_LOCAL_LAST_OCTET}`;
   const portFilter = options?.ports && options.ports.length > 0 ? new Set(options.ports) : null;
   const startTime = Date.now();
   const hosts: Record<string, HostInfo> = {};
@@ -128,8 +138,8 @@ async function mockScan(
     if (i === DEMO_LOCAL_LAST_OCTET) continue;
     await sleep(15 + Math.random() * 55);
     current++;
-    const ip = `192.168.1.${i}`;
-    const device = MOCK_DEVICES.find((d) => d.ip === ip);
+    const ip = `${prefix}.${i}`;
+    const device = MOCK_DEVICES.find((d) => Number(d.ip.split(".")[3]) === i);
     if (device) {
       const ports = portFilter
         ? device.ports.filter(([port]) => portFilter.has(port))
@@ -140,7 +150,7 @@ async function mockScan(
         hosts[ip] = {
           open_ports: ports.map(([port]) => port),
           services: Object.fromEntries(ports.map(([port, banner]) => [String(port), banner])),
-          hostname: DEMO_HOSTNAMES[ip] ?? null,
+          hostname: device ? DEMO_HOSTNAMES[device.ip] ?? null : null,
           mac,
           vendor: device.oui ? OUI_VENDORS[device.oui] ?? null : null,
           latency_ms: (i * 7) % 18 + 1, // deterministic per host, plausible LAN range
@@ -153,10 +163,11 @@ async function mockScan(
 
   // ARP-only devices (no open ports) — same as the desktop backend's layer-2 discovery.
   for (const device of MOCK_ARP_DEVICES) {
-    if (device.ip === `192.168.1.${DEMO_LOCAL_LAST_OCTET}` || hosts[device.ip]) continue;
     const lastOctet = parseInt(device.ip.split(".")[3], 10);
+    const ip = `${prefix}.${lastOctet}`;
+    if (lastOctet === DEMO_LOCAL_LAST_OCTET || hosts[ip]) continue;
     const mac = demoMac(lastOctet, device.oui);
-    hosts[device.ip] = {
+    hosts[ip] = {
       open_ports: [],
       services: {},
       hostname: DEMO_HOSTNAMES[device.ip] ?? null,
@@ -174,8 +185,8 @@ async function mockScan(
     hosts,
     scanTime: Date.now() - startTime,
     totalScanned: current,
-    subnet: "192.168.1.0/24",
-    localIp: `192.168.1.${DEMO_LOCAL_LAST_OCTET}`,
+    subnet: `${prefix}.0/24`,
+    localIp,
   };
 }
 

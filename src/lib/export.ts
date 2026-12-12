@@ -9,12 +9,18 @@ function download(filename: string, content: string, mime: string) {
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = filename;
+  document.body.appendChild(anchor);
   anchor.click();
-  URL.revokeObjectURL(url);
+  anchor.remove();
+  // Defer revocation so browsers have time to start consuming the download.
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const csvEscape = (value: string) =>
-  /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+// Neutralize spreadsheet formula prefixes in untrusted device names/banners.
+const csvEscape = (rawValue: string) => {
+  const value = /^[\u0000-\u0020]*[=+\-@]/.test(rawValue) ? `'${rawValue}` : rawValue;
+  return /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+};
 
 export function exportHosts(hosts: HostState[], format: "csv" | "json" | "html") {
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");

@@ -10,7 +10,7 @@ import { Header } from "@/components/Header";
 import { HostList } from "@/components/HostList";
 import { HostDetail } from "@/components/HostDetail";
 import { ScanProgressBar } from "@/components/ScanProgressBar";
-import { cn, parseSubnet } from "@/lib/utils";
+import { cn, parseSubnet, sameHostInfo } from "@/lib/utils";
 import { usePanelWidth } from "@/lib/usePanelWidth";
 import { recordScan } from "@/lib/history";
 import type { HostState, AppState, HostInfo } from "@/types";
@@ -155,13 +155,7 @@ function App() {
           added++;
           continue;
         }
-        const samePorts =
-          before.open_ports.length === info.open_ports.length &&
-          before.open_ports.every(p => info.open_ports.includes(p));
-        const sameBanners = Object.entries(info.services).every(
-          ([port, banner]) => before.services[port] === banner
-        );
-        if (samePorts && sameBanners) unchanged++;
+        if (sameHostInfo(before, info)) unchanged++;
         else modified++;
       }
       const removed = Object.keys(baseline).filter(ip => !(ip in result.hosts)).length;
@@ -261,13 +255,7 @@ function App() {
       const before = previous[ip];
       let status: HostState['status'] = 'added';
       if (before) {
-        const samePorts =
-          before.open_ports.length === info.open_ports.length &&
-          before.open_ports.every(p => info.open_ports.includes(p));
-        const sameBanners = Object.entries(info.services).every(
-          ([port, banner]) => before.services[port] === banner
-        );
-        status = samePorts && sameBanners ? 'unchanged' : 'modified';
+        status = sameHostInfo(before, info) ? 'unchanged' : 'modified';
       }
       return { ip, info, status, lastSeen, previousInfo: before };
     };
