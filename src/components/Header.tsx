@@ -14,6 +14,8 @@ interface HeaderProps {
   onOpenSettings: () => void;
   onOpenProfiles: () => void;
   onOpenHistory: () => void;
+  onOpenAlerts: () => void;
+  unackedAlerts?: number;
   onExport: (format: "csv" | "json" | "html") => void;
   monitorInterval?: number; // seconds between scans, 0 = off
   isDark: boolean;
@@ -32,6 +34,8 @@ export function Header({
   onOpenSettings,
   onOpenProfiles,
   onOpenHistory,
+  onOpenAlerts,
+  unackedAlerts = 0,
   onExport,
   monitorInterval = 0,
   isDark,
@@ -108,6 +112,25 @@ export function Header({
                 <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
+              </Button>
+
+              {/* Alerts (issue #11): bell with unacknowledged-count badge. */}
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={onOpenAlerts}
+                className="relative"
+                aria-label={`Monitoring alerts${unackedAlerts > 0 ? `, ${unackedAlerts} unacknowledged` : ""}`}
+                title="Monitoring alerts"
+              >
+                <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+                </svg>
+                {unackedAlerts > 0 && (
+                  <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+                    {unackedAlerts > 99 ? "99+" : unackedAlerts}
+                  </span>
+                )}
               </Button>
 
               <Button
