@@ -9,6 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod discovery;
+mod profiles;
 mod tls;
 
 const PORTS_TO_SCAN: &[u16] = &[22, 80, 443, 445, 3389, 8080];
@@ -250,12 +251,30 @@ async fn scan_host(ip: Ipv4Addr, ports: &[u16]) -> Option<(String, HostInfo)> {
     }
 }
 
+/// Pre-flight summary for a profile: exact scope and probe count, so the UI
+/// can show what will happen before anything is sent on the wire.
+#[tauri::command]
+fn preflight_scan_profile(profile_json: String) -> Result<profiles::PreflightSummary, String> {
+    let profile: profiles::ScanProfile = serde_json::from_str(&profile_json)
+        .map_err(|e| format!("Invalid profile JSON: {e}"))?;
+    profiles::preflight(&profile, get_local_ip())
+}
+
+/// Validate a profile without scanning (used by the profile editor).
+#[tauri::command]
+fn validate_scan_profile(profile_json: String) -> Result<profiles::ScanProfile, String> {
+    let profile: profiles::ScanProfile = serde_json::from_str(&profile_json)
+        .map_err(|e| format!("Invalid profile JSON: {e}"))?;
+    profiles::validate_profile(&profile)
+}
+
 #[tauri::command]
 async fn start_scan(
     app: AppHandle,
     state: State<'_, ScanStateMutex>,
     ports: Option<Vec<u16>>,
     subnet: Option<String>,
+    targets: Option<Vec<String>>,
 ) -> Result<ScanResult, String> {
     // Validate user input before touching shared state so a bad request can never
     // leave the scanner stuck in the busy state.
@@ -291,27 +310,43 @@ async fn start_scan(
         }
     };
 
-    let prefix = match parse_subnet_prefix(subnet.as_deref(), local_ip) {
-        Ok(prefix) => prefix,
-        Err(error) => {
-            if let Ok(mut scan_state) = state.lock() {
-                scan_state.is_scanning = false;
-                scan_state.should_stop = false;
+    // Profile-style targets (validated + expanded backend-side) take precedence
+    // over the legacy single-/24 subnet parameter.
+    let target_hosts: Vec<Ipv4Addr> = match targets {
+        Some(ref list) if !list.is_empty() => profiles::expand_targets(list)?,
+        _ => {
+            let prefix = match parse_subnet_prefix(subnet.as_deref(), local_ip) {
+                Ok(prefix) => prefix,
+                Err(error) => {
+                    if let Ok(mut scan_state) = state.lock() {
+                        scan_state.is_scanning = false;
+                        scan_state.should_stop = false;
+                    }
+                    return Err(error);
+                }
+            };
+            let mut hosts: Vec<Ipv4Addr> = Vec::with_capacity(254);
+            for i in 1..=254u8 {
+                hosts.push(Ipv4Addr::new(prefix[0], prefix[1], prefix[2], i));
             }
-            return Err(error);
+            hosts
         }
     };
-    let octets = local_ip.octets();
-    let subnet = format!("{}.{}.{}.0/24", prefix[0], prefix[1], prefix[2]);
-    // Only skip our own address when scanning the adapter's own /24.
-    let skip = (prefix == [octets[0], octets[1], octets[2]]).then_some(octets[3]);
+    let subnet = target_hosts
+        .first()
+        .map(|ip| {
+            let o = ip.octets();
+            format!("{}.{}.{}.0/24", o[0], o[1], o[2])
+        })
+        .unwrap_or_else(|| "(empty)".to_string());
+    let target_set: std::collections::HashSet<Ipv4Addr> = target_hosts.iter().copied().collect();
     let mut tasks = tokio::task::JoinSet::new();
     let host_limit = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_HOSTS));
-    for i in 1..=254 {
-        if Some(i) == skip {
+    for target_ip in target_hosts {
+        // Never probe our own adapter address.
+        if target_ip == local_ip {
             continue;
         }
-        let target_ip = Ipv4Addr::new(prefix[0], prefix[1], prefix[2], i);
         let ports = ports.clone();
         let host_limit = Arc::clone(&host_limit);
         tasks.spawn(async move {
@@ -394,9 +429,8 @@ async fn start_scan(
             continue;
         }
         let Ok(addr) = ip.parse::<Ipv4Addr>() else { continue };
-        let octets = addr.octets();
-        if octets[0] != prefix[0] || octets[1] != prefix[1] || octets[2] != prefix[2] {
-            continue; // outside the scanned /24
+        if !target_set.contains(&addr) {
+            continue; // outside the scanned scope
         }
         current_state.insert(ip.clone(), HostInfo {
             open_ports: vec![],
@@ -534,7 +568,9 @@ pub fn run() {
             start_scan,
             stop_scan,
             get_saved_state,
-            wake_on_lan
+            wake_on_lan,
+            preflight_scan_profile,
+            validate_scan_profile
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

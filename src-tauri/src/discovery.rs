@@ -90,6 +90,7 @@ fn resolver_from_resolv_conf() -> Option<Ipv4Addr> {
     None
 }
 
+#[allow(dead_code)] // used on Windows builds; unit-tested everywhere
 /// Pure parser for `ipconfig /all` output: first IPv4 value on a line that
 /// mentions DNS ("DNS Servers", "DNS-Server", "Serveurs DNS", ...).
 fn resolver_from_ipconfig(output: &str) -> Option<Ipv4Addr> {
