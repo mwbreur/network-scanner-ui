@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
 import { getSavedState, startScan as runScan, stopScan as runStopScan, preflightScan, scanIpv6Prefix, isTauri } from "@/lib/backend";
 import { ProfilePanel } from "@/components/ProfilePanel";
 import type { ScanProfile } from "@/lib/profiles";
@@ -23,6 +23,9 @@ import {
 import { Header } from "@/components/Header";
 import { HostList } from "@/components/HostList";
 import { HostDetail } from "@/components/HostDetail";
+
+// Topology view (issue #10) is lazy so large inventories never slow the main UI.
+const TopologyView = lazy(() => import("@/components/TopologyView"));
 import { ScanProgressBar } from "@/components/ScanProgressBar";
 import { cn, parseSubnet, sameHostInfo } from "@/lib/utils";
 import { usePanelWidth } from "@/lib/usePanelWidth";
@@ -71,6 +74,8 @@ function App() {
     }
   });
   const [profilesOpen, setProfilesOpen] = useState(false);
+  // Right-pane mode: host details or the interactive topology graph (issue #10).
+  const [rightView, setRightView] = useState<'details' | 'topology'>('details');
   // Pre-flight confirmation for a profile scan: exact scope before anything is sent.
   const [pendingProfile, setPendingProfile] = useState<{ profile: ScanProfile; summary: import("@/lib/profiles").PreflightSummary | null; error: string | null } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -440,7 +445,32 @@ function App() {
         />
         
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
-          <HostDetail host={selectedHost} />
+          <div className="flex items-center gap-1 border-b border-border px-3 py-1.5" role="tablist" aria-label="Detail panel view">
+            {(['details', 'topology'] as const).map(v => (
+              <button
+                key={v}
+                role="tab"
+                aria-selected={rightView === v}
+                onClick={() => setRightView(v)}
+                className={cn("rounded-md px-3 py-1 text-sm capitalize",
+                  rightView === v ? "bg-accent font-medium" : "text-muted-foreground hover:text-foreground")}
+              >
+                {v === 'details' ? 'Host details' : 'Topology'}
+              </button>
+            ))}
+          </div>
+          {rightView === 'details' ? (
+            <HostDetail host={selectedHost} />
+          ) : (
+            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">Loading topology…</div>}>
+              <TopologyView
+                hosts={hosts}
+                localIp={scanResult?.localIp || null}
+                selectedIp={selectedHost?.ip ?? null}
+                onSelectHost={handleSelectHost}
+              />
+            </Suspense>
+          )}
         </div>
       </div>
       
