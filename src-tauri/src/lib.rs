@@ -1,12 +1,12 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 mod discovery;
 mod tls;
@@ -16,6 +16,42 @@ const MAX_PORTS: usize = 256;
 // Bound active host scans to avoid creating hundreds of simultaneous socket probes.
 const MAX_CONCURRENT_HOSTS: usize = 32;
 const STATE_FILE: &str = "network_state.json";
+
+/// Where scan state lives: the Tauri app-data directory when running as a
+/// desktop app (writable and stable regardless of the launch working
+/// directory), falling back to the process cwd only if the resolver fails.
+/// A legacy `network_state.json` in the old cwd is still read (and migrated)
+/// so existing installs keep their history.
+fn state_file_for(app: &AppHandle) -> PathBuf {
+    let base = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
+    base.join(STATE_FILE)
+}
+
+fn legacy_state_file() -> PathBuf {
+    Path::new(STATE_FILE).to_path_buf()
+}
+
+/// Read a saved host map from `primary`, falling back to `legacy` (migrating
+/// it to `primary` when it exists). Missing files yield an empty map.
+fn read_state_with_migration(primary: &Path, legacy: &Path) -> Result<HashMap<String, HostInfo>, String> {
+    let mut path = primary;
+    if !path.exists() {
+        if legacy.exists() {
+            // One-time migration: adopt the legacy file.
+            if std::fs::create_dir_all(primary.parent().unwrap_or(Path::new("."))).is_ok() {
+                let _ = std::fs::copy(legacy, primary);
+            }
+            path = legacy;
+        } else {
+            return Ok(HashMap::new());
+        }
+    }
+    let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    Ok(serde_json::from_str(&content).unwrap_or_default())
+}
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct HostInfo {
@@ -429,7 +465,17 @@ async fn start_scan(
             return Err(error.to_string());
         }
     };
-    if let Err(error) = std::fs::write(STATE_FILE, updated_json) {
+    let state_path = state_file_for(&app);
+    if let Some(parent) = state_path.parent() {
+        if let Err(error) = std::fs::create_dir_all(parent) {
+            if let Ok(mut scan_state) = state.lock() {
+                scan_state.is_scanning = false;
+                scan_state.should_stop = false;
+            }
+            return Err(format!("Failed to create state directory: {error}"));
+        }
+    }
+    if let Err(error) = std::fs::write(state_path, updated_json) {
         if let Ok(mut scan_state) = state.lock() {
             scan_state.is_scanning = false;
             scan_state.should_stop = false;
@@ -469,15 +515,8 @@ async fn stop_scan(state: State<'_, ScanStateMutex>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_saved_state() -> Result<HashMap<String, HostInfo>, String> {
-    let state_path = Path::new(STATE_FILE);
-    if state_path.exists() {
-        let content = std::fs::read_to_string(state_path).map_err(|e| e.to_string())?;
-        let state: HashMap<String, HostInfo> = serde_json::from_str(&content).unwrap_or_default();
-        Ok(state)
-    } else {
-        Ok(HashMap::new())
-    }
+fn get_saved_state(app: AppHandle) -> Result<HashMap<String, HostInfo>, String> {
+    read_state_with_migration(&state_file_for(&app), &legacy_state_file())
 }
 
 #[tauri::command]
@@ -499,4 +538,37 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_migration_adopts_legacy_file() {
+        let dir = std::env::temp_dir().join(format!("nsr-state-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let primary = dir.join("nested").join(STATE_FILE);
+        let legacy = dir.join(STATE_FILE);
+        std::fs::write(&legacy, r#"{"192.168.1.1": {"open_ports": [80], "services": {}}}"#).unwrap();
+
+        // No primary yet: the legacy file is adopted and read.
+        let state = read_state_with_migration(&primary, &legacy).unwrap();
+        assert_eq!(state.len(), 1);
+        assert!(state.contains_key("192.168.1.1"));
+        assert!(primary.exists(), "migration should have written the primary file");
+
+        // Both exist: primary wins.
+        std::fs::write(&legacy, "{}").unwrap();
+        std::fs::write(&primary, r#"{"10.0.0.1": {"open_ports": [], "services": {}}}"#).unwrap();
+        let state = read_state_with_migration(&primary, &legacy).unwrap();
+        assert!(state.contains_key("10.0.0.9") == false);
+        assert!(state.contains_key("10.0.0.1"));
+
+        // Neither exists: empty map, no error.
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = read_state_with_migration(&primary, &legacy).unwrap();
+        assert!(state.is_empty());
+    }
 }
