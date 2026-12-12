@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { Ipv6Settings } from "@/components/Ipv6Settings";
 import { cn } from "@/lib/utils";
 
 export const DEFAULT_PORTS = [22, 80, 443, 445, 3389, 8080];
@@ -11,8 +12,9 @@ interface ScanSettingsProps {
   initialPorts: number[] | null; // null = defaults
   initialSubnet: string | null; // null = auto-detect local /24
   initialMonitorInterval: number; // seconds between scans, 0 = off
+  initialIpv6Prefixes: string[]; // explicit v6 prefixes to sweep after the IPv4 scan
   onClose: () => void;
-  onSave: (ports: number[] | null, subnet: string | null, monitorInterval: number) => void;
+  onSave: (ports: number[] | null, subnet: string | null, monitorInterval: number, ipv6Prefixes: string[]) => void;
 }
 
 function parsePorts(input: string): { ports: number[] | null } | { error: string } {
@@ -32,10 +34,11 @@ function parsePorts(input: string): { ports: number[] | null } | { error: string
   return { ports: [...seen].sort((a, b) => a - b) };
 }
 
-export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitorInterval, onClose, onSave }: ScanSettingsProps) {
+export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitorInterval, initialIpv6Prefixes, onClose, onSave }: ScanSettingsProps) {
   const [portsText, setPortsText] = useState("");
   const [subnetText, setSubnetText] = useState("");
   const [monitorInterval, setMonitorInterval] = useState(0);
+  const [ipv6Prefixes, setIpv6Prefixes] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -43,9 +46,10 @@ export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitor
       setPortsText(initialPorts ? initialPorts.join(", ") : DEFAULT_PORTS.join(", "));
       setSubnetText(initialSubnet ?? "");
       setMonitorInterval(initialMonitorInterval);
+      setIpv6Prefixes(initialIpv6Prefixes);
       setError(null);
     }
-  }, [open, initialPorts, initialSubnet, initialMonitorInterval]);
+  }, [open, initialPorts, initialSubnet, initialMonitorInterval, initialIpv6Prefixes]);
 
   useEffect(() => {
     if (!open) return;
@@ -65,7 +69,7 @@ export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitor
       return;
     }
     const subnet = subnetText.trim() || null;
-    onSave(parsed.ports, subnet, monitorInterval);
+    onSave(parsed.ports, subnet, monitorInterval, ipv6Prefixes);
     onClose();
   };
 
@@ -137,12 +141,15 @@ export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitor
               Re-scans automatically after each scan finishes.
             </p>
           </div>
+
+          {/* IPv6 (issue #14): explicit prefix selection, swept after the v4 scan. */}
+          <Ipv6Settings value={ipv6Prefixes} onChange={setIpv6Prefixes} />
         </div>
 
         <div className="mt-6 flex items-center justify-between">
           <Button
             variant="ghost"
-            onClick={() => { setPortsText(DEFAULT_PORTS.join(", ")); setSubnetText(""); setMonitorInterval(0); setError(null); }}
+            onClick={() => { setPortsText(DEFAULT_PORTS.join(", ")); setSubnetText(""); setMonitorInterval(0); setIpv6Prefixes([]); setError(null); }}
           >
             Reset defaults
           </Button>

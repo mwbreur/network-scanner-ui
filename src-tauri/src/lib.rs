@@ -9,6 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod discovery;
+mod ipv6;
 mod profiles;
 mod snapshots;
 mod tls;
@@ -667,6 +668,27 @@ fn snapshot_device_timelines(app: AppHandle) -> Result<Vec<snapshots::DeviceTime
     Ok(snapshots::device_timelines(&full))
 }
 
+// ---- IPv6 commands (issue #14) ----
+
+/// List IPv6 prefixes discovered on local interfaces (link-local first, then
+/// configured global/ULA prefixes). Returns scope + sample addresses so the UI
+/// can require an explicit choice before scanning anything broad.
+#[tauri::command]
+fn discover_ipv6_prefixes() -> Vec<ipv6::DiscoveredPrefix> {
+    ipv6::discover_interfaces()
+}
+
+/// Scan one explicit IPv6 prefix. Enumeration is hard-capped in the ipv6
+/// module, so even a mistyped /32 cannot explode into a giant sweep.
+#[tauri::command]
+async fn scan_ipv6_prefix(
+    prefix: String,
+    ports: Option<Vec<u16>>,
+) -> Result<Vec<(String, HostInfo)>, String> {
+    let ports = validate_ports(ports)?;
+    ipv6::scan_prefix(&prefix, &ports, 150).await
+}
+
 #[tauri::command]
 fn get_snapshot_retention(app: AppHandle) -> usize {
     load_retention(&app)
@@ -703,7 +725,9 @@ pub fn run() {
             delete_snapshot,
             get_snapshot_retention,
             set_snapshot_retention,
-            snapshot_device_timelines
+            snapshot_device_timelines,
+            discover_ipv6_prefixes,
+            scan_ipv6_prefix
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

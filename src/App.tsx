@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { getSavedState, startScan as runScan, stopScan as runStopScan, preflightScan, isTauri } from "@/lib/backend";
+import { getSavedState, startScan as runScan, stopScan as runStopScan, preflightScan, scanIpv6Prefix, isTauri } from "@/lib/backend";
 import { ProfilePanel } from "@/components/ProfilePanel";
 import type { ScanProfile } from "@/lib/profiles";
 import type { ScanOptions } from "@/lib/backend";
@@ -15,6 +15,7 @@ import { ScanProgressBar } from "@/components/ScanProgressBar";
 import { cn, parseSubnet, sameHostInfo } from "@/lib/utils";
 import { usePanelWidth } from "@/lib/usePanelWidth";
 import { persistScanOutcome } from "@/lib/scan-outcome";
+import { mergeHostMaps } from "@/lib/ipv6";
 import { useScheduleRunner } from "@/hooks/useScheduleRunner";
 import type { HostState, AppState, HostInfo } from "@/types";
 
@@ -34,8 +35,13 @@ function App() {
   const scanOptionsRef = useRef(scanOptions);
   scanOptionsRef.current = scanOptions;
 
-  const updateScanOptions = useCallback((ports: number[] | null, subnet: string | null, monitorInterval?: number) => {
-    const next: ScanOptions = { ports: ports ?? undefined, subnet: subnet ?? undefined };
+  const updateScanOptions = useCallback((ports: number[] | null, subnet: string | null, monitorInterval?: number, ipv6Prefixes?: string[]) => {
+    const next: ScanOptions = {
+      ports: ports ?? undefined,
+      subnet: subnet ?? undefined,
+      // Keep the previous v6 selection when the caller omits the field.
+      ipv6Prefixes: ipv6Prefixes ?? scanOptionsRef.current.ipv6Prefixes,
+    };
     setScanOptions(next);
     localStorage.setItem("nsr-scan-options", JSON.stringify(next));
     if (monitorInterval !== undefined) {
@@ -163,6 +169,25 @@ function App() {
         scanOptionsRef.current
       );
 
+      // IPv6 (issue #14): sweep each explicitly selected v6 prefix and merge the
+      // hosts into the same result. Failures are per-prefix and non-fatal.
+      const v6Prefixes = scanOptionsRef.current.ipv6Prefixes ?? [];
+      if (v6Prefixes.length > 0) {
+        for (const prefix of v6Prefixes) {
+          try {
+            const v6 = await scanIpv6Prefix(
+              prefix,
+              (progress) => setState((prev) => ({ ...prev, scanProgress: progress })),
+              scanOptionsRef.current.ports
+            );
+            result.hosts = mergeHostMaps(result.hosts, v6.hosts);
+          } catch (e) {
+            console.warn(`IPv6 prefix scan failed (${prefix}):`, e);
+          }
+        }
+        result.totalScanned = Object.keys(result.hosts).length;
+      }
+
       // A scan stopped via Stop returns only the hosts found so far; persistScanOutcome
       // marks it "cancelled" and keeps the old baseline (no mass-removal false positives).
       const cancelled = cancelledScanRef.current;
@@ -203,7 +228,8 @@ function App() {
   // Confirmed profile scan: persist the scope as the active options, then run.
   const launchProfileScan = useCallback((profile: ScanProfile) => {
     setPendingProfile(null);
-    const options: ScanOptions = { ports: profile.ports, targets: profile.targets };
+    // Profile scans keep any user-selected IPv6 prefixes (issue #14).
+    const options: ScanOptions = { ports: profile.ports, targets: profile.targets, ipv6Prefixes: scanOptionsRef.current.ipv6Prefixes };
     scanOptionsRef.current = options;
     setScanOptions(options);
     localStorage.setItem("nsr-scan-options", JSON.stringify(options));
@@ -403,6 +429,7 @@ function App() {
         initialPorts={scanOptions.ports ?? null}
         initialSubnet={scanOptions.subnet ?? null}
         initialMonitorInterval={monitorInterval}
+        initialIpv6Prefixes={scanOptions.ipv6Prefixes ?? []}
         onClose={() => setSettingsOpen(false)}
         onSave={updateScanOptions}
       />
