@@ -57,6 +57,8 @@ export interface ScanOptions {
   subnet?: string;
   /** Profile-style CIDR targets; take precedence over `subnet` in the backend. */
   targets?: string[];
+  /** Explicit IPv6 prefixes to sweep after the IPv4 scan (issue #14). */
+  ipv6Prefixes?: string[];
 }
 
 // Demo-mode device intelligence so the browser build shows the same fields as
@@ -221,6 +223,94 @@ export async function startScan(
     }
   }
   return mockScan(onProgress, options);
+}
+
+// ---- IPv6 (issue #14) ----
+
+export interface DiscoveredIpv6Prefix {
+  prefix: string;
+  sampleFirst: string;
+  sampleLast: string;
+  scope: "global" | "ula" | "link-local" | "other";
+  interface?: string;
+  totalAddrs: number;
+}
+
+const DEMO_V6_PREFIXES: DiscoveredIpv6Prefix[] = [
+  { prefix: "fe80::/64", sampleFirst: "fe80::", sampleLast: "fe80::1ff", scope: "link-local", interface: "eth0", totalAddrs: 512 },
+  { prefix: "fd29:ab3c:9e11::/64", sampleFirst: "fd29:ab3c:9e11::", sampleLast: "fd29:ab3c:9e11::1ff", scope: "ula", totalAddrs: 512 },
+];
+
+const DEMO_V6_HOSTS: Array<[string, number[]]> = [
+  ["fe80::a2c3:45d6:78e9:f10%eth0", [443]],
+  ["fd29:ab3c:9e11::12", [22, 443]],
+  ["fd29:ab3c:9e11::64", [80]],
+];
+
+/** IPv6 prefixes present on local interfaces (desktop) or a plausible demo set. */
+export async function discoverIpv6Prefixes(): Promise<DiscoveredIpv6Prefix[]> {
+  if (isTauri) {
+    const rows = await tauriInvoke<any[]>("discover_ipv6_prefixes");
+    return rows.map((r) => ({
+      prefix: r.prefix,
+      sampleFirst: r.sample_first,
+      sampleLast: r.sample_last,
+      scope: r.scope,
+      interface: r.interface ?? undefined,
+      totalAddrs: Number(r.total_addrs),
+    }));
+  }
+  return DEMO_V6_PREFIXES;
+}
+
+/**
+ * Scan one explicit IPv6 prefix. Returns a ScanResult-shaped object with only
+ * the v6 hosts populated; IPv4 scans are completely unaffected.
+ */
+export async function scanIpv6Prefix(
+  prefix: string,
+  onProgress: (p: ScanProgress) => void,
+  ports?: number[],
+): Promise<ScanResult> {
+  const started = Date.now();
+  if (isTauri) {
+    const rows = await tauriInvoke<Array<[string, HostInfo]>>("scan_ipv6_prefix", {
+      prefix,
+      ports: ports ?? null,
+    });
+    const hosts: Record<string, HostInfo> = {};
+    for (const [ip, info] of rows) hosts[ip] = info;
+    onProgress({
+      current: Object.keys(hosts).length,
+      total: Object.keys(hosts).length,
+      currentIp: prefix,
+      isScanning: false,
+      startTime: started,
+      endTime: Date.now(),
+    });
+    return {
+      hosts,
+      scanTime: Date.now() - started,
+      totalScanned: Object.keys(hosts).length,
+      subnet: prefix,
+      localIp: "",
+    };
+  }
+  // Demo mode: simulate a short sweep over the fake v6 hosts.
+  const wanted = (ports && ports.length > 0 ? ports : [22, 80, 443]);
+  const hosts: Record<string, HostInfo> = {};
+  let i = 0;
+  for (const [ip, openPorts] of DEMO_V6_HOSTS) {
+    i++;
+    const services: Record<string, string> = {};
+    for (const p of openPorts.filter((p) => wanted.includes(p))) {
+      services[String(p)] = p === 443 ? "HTTP/1.1 200 OK — demo v6 service" : "SSH-2.0-OpenSSH_9.6 (demo)";
+    }
+    hosts[ip] = { open_ports: openPorts.filter((p) => wanted.includes(p)), services, hostname: null, mac: null, tls: null, latency_ms: 2, vendor: null };
+    onProgress({ current: i, total: DEMO_V6_HOSTS.length, currentIp: ip, isScanning: true, startTime: started, endTime: undefined });
+  }
+  onProgress({ current: DEMO_V6_HOSTS.length, total: DEMO_V6_HOSTS.length, currentIp: prefix, isScanning: false, startTime: started, endTime: Date.now() });
+  return { hosts, scanTime: Date.now() - started, totalScanned: Object.keys(hosts).length, subnet: prefix, localIp: "" };
 }
 
 /** Exact scope + probe count for a profile, validated backend-side. */

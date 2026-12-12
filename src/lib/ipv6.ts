@@ -1,0 +1,74 @@
+// Pure IPv6 helpers (issue #14). Kept free of React/Tauri so they can be
+// unit-tested under the Node test runner: npm run test.
+
+/** Is this string a plausible IPv6 address? Optional %zone suffix allowed. */
+export function isValidIpv6Address(input: string): boolean {
+  let addr = input.trim();
+  if (addr.includes("%")) {
+    const idx = addr.indexOf("%");
+    const base = addr.slice(0, idx);
+    const zone = addr.slice(idx + 1);
+    if (!base || !zone) return false;
+    addr = base;
+  }
+  if (addr.includes(":::")) return false;
+  const halves = addr.split("::");
+  if (halves.length > 2) return false;
+
+  const countGroups = (side: string): number | null => {
+    if (side === "") return 0;
+    const groups = side.split(":");
+    for (const g of groups) {
+      if (g.length === 0 || g.length > 4 || /[^0-9a-fA-F]/.test(g)) return null;
+    }
+    return groups.length;
+  };
+
+  if (halves.length === 2) {
+    const left = countGroups(halves[0]);
+    const right = countGroups(halves[1]);
+    if (left === null || right === null) return false;
+    // "::" must stand for at least one omitted all-zero group.
+    return left + right <= 7;
+  }
+  const n = countGroups(addr);
+  return n !== null && n === 8;
+}
+
+/**
+ * Validate a single CIDR-style IPv6 prefix such as "fd00:1234:5678::/64".
+ * Empty input is allowed (returns null) so callers can treat it as "unset".
+ */
+export function validateIpv6Prefix(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  if (!trimmed.includes(":")) return "must contain ':'";
+  if (!trimmed.includes("/")) return "prefix length required (e.g. /64)";
+  const [addr, len] = trimmed.split("/");
+  if (!addr || !len) return "missing address or prefix length";
+  const n = Number(len);
+  if (!Number.isInteger(n) || n < 1 || n > 128) return "prefix length must be 1-128";
+  if (len.includes("/")) return "unexpected extra '/'";
+  if (!isValidIpv6Address(addr)) return "address part is not valid IPv6";
+  return null;
+}
+
+/**
+ * Parse a settings-field list of prefixes (comma or whitespace separated).
+ * Deduplicates case-insensitively and normalizes to lowercase, trimmed form.
+ */
+export function parseIpv6PrefixList(text: string): { prefixes: string[] } | { error: string } {
+  const parts = text.split(/[\s,]+/).filter(Boolean);
+  const seen = new Set<string>();
+  for (const part of parts) {
+    const err = validateIpv6Prefix(part);
+    if (err) return { error: `'${part}' ${err}` };
+    seen.add(part.trim().toLowerCase());
+  }
+  return { prefixes: [...seen] };
+}
+
+/** Merge two host maps (IPv4 scan + IPv6 sweep); later entries win on collision. */
+export function mergeHostMaps<T>(base: Record<string, T>, extra: Record<string, T>): Record<string, T> {
+  return { ...base, ...extra };
+}
