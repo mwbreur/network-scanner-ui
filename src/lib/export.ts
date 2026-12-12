@@ -17,7 +17,7 @@ function download(filename: string, content: string, mime: string) {
 }
 
 // Neutralize spreadsheet formula prefixes in untrusted device names/banners.
-const csvEscape = (rawValue: string) => {
+export const csvEscape = (rawValue: string) => {
   const value = /^[\u0000-\u0020]*[=+\-@]/.test(rawValue) ? `'${rawValue}` : rawValue;
   return /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 };
@@ -73,7 +73,7 @@ export function exportHosts(hosts: HostState[], format: "csv" | "json" | "html")
 
 // ---------- HTML report ----------
 
-const escapeHtml = (value: string) =>
+export const escapeHtml = (value: string) =>
   value
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
