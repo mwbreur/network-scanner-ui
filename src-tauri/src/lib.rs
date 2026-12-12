@@ -10,6 +10,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 mod discovery;
 mod profiles;
+mod snapshots;
 mod tls;
 
 const PORTS_TO_SCAN: &[u16] = &[22, 80, 443, 445, 3389, 8080];
@@ -553,6 +554,131 @@ fn get_saved_state(app: AppHandle) -> Result<HashMap<String, HostInfo>, String> 
     read_state_with_migration(&state_file_for(&app), &legacy_state_file())
 }
 
+// ---- snapshot commands (issue #15) ----
+
+const RETENTION_FILE: &str = "snapshot_retention.json";
+
+fn retention_path(app: &AppHandle) -> PathBuf {
+    snapshots::snapshots_dir(app)
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(RETENTION_FILE)
+}
+
+fn load_retention(app: &AppHandle) -> usize {
+    std::fs::read_to_string(retention_path(app))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<usize>(&raw).ok())
+        .unwrap_or(snapshots::DEFAULT_RETENTION)
+}
+
+/// Persist a finished scan as an immutable snapshot. `snapshot_json` is a
+/// `snapshots::Snapshot` produced by the frontend (which knows the scan
+/// outcome: complete / cancelled / failed).
+#[tauri::command]
+fn save_snapshot(app: AppHandle, snapshot_json: String) -> Result<snapshots::SnapshotSummary, String> {
+    let snapshot: snapshots::Snapshot = serde_json::from_str(&snapshot_json)
+        .map_err(|e| format!("Invalid snapshot JSON: {e}"))?;
+    if snapshot.hosts.len() != snapshot.host_count {
+        return Err("Snapshot host_count does not match the host map".to_string());
+    }
+    let dir = snapshots::snapshots_dir(&app);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{}.json", snapshot.id));
+    std::fs::write(&path, serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let summary = snapshot.summary();
+
+    // Enforce retention immediately: drop the oldest files beyond the cap.
+    let all = list_snapshot_files(&dir)?;
+    let (kept, dropped) = snapshots::apply_retention(all, load_retention(&app));
+    let _ = kept;
+    for id in dropped {
+        let _ = std::fs::remove_file(dir.join(format!("{id}.json")));
+    }
+    Ok(summary)
+}
+
+fn list_snapshot_files(dir: &Path) -> Result<Vec<snapshots::SnapshotSummary>, String> {
+    let mut out = Vec::new();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return Ok(out),
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(_) => continue, // skip unreadable/corrupt files
+        };
+        if let Ok(snap) = serde_json::from_str::<snapshots::Snapshot>(&raw) {
+            out.push(snap.summary());
+        }
+    }
+    Ok(out)
+}
+
+/// Newest-first list of snapshot headers.
+#[tauri::command]
+fn list_snapshots(app: AppHandle) -> Result<Vec<snapshots::SnapshotSummary>, String> {
+    let dir = snapshots::snapshots_dir(&app);
+    let mut all = list_snapshot_files(&dir)?;
+    let (kept, _) = snapshots::apply_retention(std::mem::take(&mut all), load_retention(&app));
+    Ok(kept)
+}
+
+/// Load one full snapshot (host map included) for historical comparison.
+#[tauri::command]
+fn load_snapshot(app: AppHandle, id: String) -> Result<snapshots::Snapshot, String> {
+    let path = snapshots::snapshots_dir(&app).join(format!("{id}.json"));
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("Snapshot '{id}' not found: {e}"))?;
+    serde_json::from_str(&raw).map_err(|e| format!("Corrupt snapshot '{id}': {e}"))
+}
+
+#[tauri::command]
+fn delete_snapshot(app: AppHandle, id: String) -> Result<(), String> {
+    let path = snapshots::snapshots_dir(&app).join(format!("{id}.json"));
+    std::fs::remove_file(&path).map_err(|e| format!("Snapshot '{id}' not found: {e}"))
+}
+
+/// Per-device first/last-appearance timelines across all retained snapshots.
+#[tauri::command]
+fn snapshot_device_timelines(app: AppHandle) -> Result<Vec<snapshots::DeviceTimeline>, String> {
+    let dir = snapshots::snapshots_dir(&app);
+    let mut full: Vec<snapshots::Snapshot> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(raw) = std::fs::read_to_string(&path) {
+                if let Ok(snap) = serde_json::from_str::<snapshots::Snapshot>(&raw) {
+                    full.push(snap);
+                }
+            }
+        }
+    }
+    // device_timelines expects chronological order (oldest first).
+    full.sort_by_key(|s| s.timestamp);
+    Ok(snapshots::device_timelines(&full))
+}
+
+#[tauri::command]
+fn get_snapshot_retention(app: AppHandle) -> usize {
+    load_retention(&app)
+}
+
+#[tauri::command]
+fn set_snapshot_retention(app: AppHandle, retention: usize) -> Result<usize, String> {
+    let clamped = retention.clamp(snapshots::MIN_RETENTION, snapshots::MAX_RETENTION);
+    std::fs::write(retention_path(&app), clamped.to_string()).map_err(|e| e.to_string())?;
+    Ok(clamped)
+}
+
 #[tauri::command]
 fn wake_on_lan(mac: String) -> Result<(), String> {
     discovery::send_wol(&mac)
@@ -570,7 +696,14 @@ pub fn run() {
             get_saved_state,
             wake_on_lan,
             preflight_scan_profile,
-            validate_scan_profile
+            validate_scan_profile,
+            save_snapshot,
+            list_snapshots,
+            load_snapshot,
+            delete_snapshot,
+            get_snapshot_retention,
+            set_snapshot_retention,
+            snapshot_device_timelines
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
