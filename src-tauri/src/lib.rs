@@ -13,6 +13,8 @@ mod tls;
 
 const PORTS_TO_SCAN: &[u16] = &[22, 80, 443, 445, 3389, 8080];
 const MAX_PORTS: usize = 256;
+// Bound active host scans to avoid creating hundreds of simultaneous socket probes.
+const MAX_CONCURRENT_HOSTS: usize = 32;
 const STATE_FILE: &str = "network_state.json";
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
@@ -268,13 +270,21 @@ async fn start_scan(
     // Only skip our own address when scanning the adapter's own /24.
     let skip = (prefix == [octets[0], octets[1], octets[2]]).then_some(octets[3]);
     let mut tasks = tokio::task::JoinSet::new();
+    let host_limit = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_HOSTS));
     for i in 1..=254 {
         if Some(i) == skip {
             continue;
         }
         let target_ip = Ipv4Addr::new(prefix[0], prefix[1], prefix[2], i);
         let ports = ports.clone();
+        let host_limit = Arc::clone(&host_limit);
         tasks.spawn(async move {
+            // Keep the task lightweight while waiting; only this bounded number
+            // of hosts can hold active TCP probes at once.
+            let _permit = host_limit
+                .acquire_owned()
+                .await
+                .expect("host scan semaphore remains open");
             let result = scan_host(target_ip, &ports).await;
             (target_ip.to_string(), result)
         });
