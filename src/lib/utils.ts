@@ -70,3 +70,35 @@ export function parseSubnet(ip: string): string {
   if (parts.length !== 4) return '';
   return `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
 }
+
+/**
+ * Compare inventory-relevant fields while deliberately ignoring latency,
+ * which naturally varies between scans.
+ */
+export function sameHostInfo(before: import("@/types").HostInfo, after: import("@/types").HostInfo): boolean {
+  const samePorts =
+    before.open_ports.length === after.open_ports.length &&
+    before.open_ports.every((port) => after.open_ports.includes(port));
+  const beforeServices = Object.entries(before.services).sort(([a], [b]) => a.localeCompare(b));
+  const afterServices = Object.entries(after.services).sort(([a], [b]) => a.localeCompare(b));
+  const sameServices =
+    beforeServices.length === afterServices.length &&
+    beforeServices.every(([port, banner], index) =>
+      afterServices[index]?.[0] === port && afterServices[index]?.[1] === banner
+    );
+  const beforeTls = before.tls;
+  const afterTls = after.tls;
+  const sameTls = beforeTls == null
+    ? afterTls == null
+    : afterTls != null &&
+      beforeTls.subject === afterTls.subject &&
+      beforeTls.not_before === afterTls.not_before &&
+      beforeTls.not_after === afterTls.not_after;
+
+  return samePorts &&
+    sameServices &&
+    (before.hostname ?? null) === (after.hostname ?? null) &&
+    (before.mac ?? null) === (after.mac ?? null) &&
+    (before.vendor ?? null) === (after.vendor ?? null) &&
+    sameTls;
+}
