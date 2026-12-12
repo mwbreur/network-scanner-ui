@@ -142,7 +142,13 @@ fn reverse_dns(ip: Ipv4Addr) -> Option<String> {
         .ok()?;
 
     let mut response = [0u8; 1500];
-    let len = socket.recv(&mut response).ok()? as usize;
+    // This socket is not connected: recv() would fail with ENOTCONN on
+    // platforms such as Linux. Receive the datagram explicitly and reject
+    // replies from any endpoint other than the resolver we queried.
+    let (len, source) = socket.recv_from(&mut response).ok()?;
+    if source != SocketAddr::new(IpAddr::V4(resolver), 53) {
+        return None;
+    }
     parse_ptr_response(&response[..len])
 }
 
