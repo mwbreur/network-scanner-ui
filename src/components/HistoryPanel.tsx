@@ -1,9 +1,30 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { loadHistory, clearHistory, type HistoryEntry } from "@/lib/history";
+import {
+  listSnapshots,
+  loadSnapshot,
+  deleteSnapshot,
+  getRetention,
+  setRetention,
+  deviceTimelines,
+  diffAgainstBaseline,
+  loadSchedules,
+  saveSchedules,
+  type SnapshotSummary,
+  type Schedule,
+  type DiffResult,
+  type DeviceTimeline,
+} from "@/lib/snapshot-api";
+import { isTauri } from "@/lib/backend";
+import { sameHostInfo } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { SnapshotTab } from "@/components/HistorySnapshotsTab";
+import { DeviceTab } from "@/components/HistoryDevicesTab";
+import { ScheduleTab } from "@/components/HistorySchedulesTab";
 
 interface HistoryPanelProps {
   open: boolean;
@@ -21,12 +42,37 @@ function timeAgo(timestamp: number): string {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
+type Tab = "scans" | "snapshots" | "devices" | "schedules";
+
 export function HistoryPanel({ open, version, onClose }: HistoryPanelProps) {
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
+  const [tab, setTab] = useState<Tab>("scans");
+  const [snapshots, setSnapshots] = useState<SnapshotSummary[]>([]);
+  const [timelines, setTimelines] = useState<DeviceTimeline[]>([]);
+  const [retention, setRetentionState] = useState(20);
+  const [baseId, setBaseId] = useState("");
+  const [compId, setCompId] = useState("");
+  const [diff, setDiff] = useState<DiffResult | null>(null);
+  const [schedules, setSchedulesState] = useState<Schedule[]>([]);
+
+  const refreshSnapshots = useCallback(async () => {
+    try {
+      const list = await listSnapshots();
+      setSnapshots(list);
+      setTimelines(await deviceTimelines());
+      setRetentionState(await getRetention());
+    } catch (e) {
+      console.error("snapshot list failed", e);
+    }
+  }, []);
 
   useEffect(() => {
-    if (open) setEntries(loadHistory());
-  }, [open, version]);
+    if (open) {
+      setEntries(loadHistory());
+      setSchedulesState(loadSchedules());
+      if (isTauri) void refreshSnapshots();
+    }
+  }, [open, version, refreshSnapshots]);
 
   useEffect(() => {
     if (!open) return;
@@ -37,12 +83,41 @@ export function HistoryPanel({ open, version, onClose }: HistoryPanelProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  if (!open) return null;
-
   const handleClear = () => {
     clearHistory();
     setEntries([]);
   };
+
+  const runCompare = useCallback(async () => {
+    if (!baseId || !compId) return;
+    try {
+      const [base, comp] = await Promise.all([loadSnapshot(baseId), loadSnapshot(compId)]);
+      setDiff(diffAgainstBaseline(base, comp, sameHostInfo));
+    } catch (e) {
+      console.error("compare failed", e);
+      setDiff(null);
+    }
+  }, [baseId, compId]);
+
+  const handleDelete = useCallback(async (id: string) => {
+    await deleteSnapshot(id);
+    if (id === baseId) setBaseId("");
+    if (id === compId) setCompId("");
+    setDiff(null);
+    void refreshSnapshots();
+  }, [baseId, compId, refreshSnapshots]);
+
+  const handleRetention = useCallback(async (value: number) => {
+    const applied = await setRetention(value);
+    setRetentionState(applied);
+  }, []);
+
+  const updateSchedules = useCallback((next: Schedule[]) => {
+    saveSchedules(next);
+    setSchedulesState(next);
+  }, []);
+
+  if (!open) return null;
 
   return (
     <div
@@ -59,7 +134,9 @@ export function HistoryPanel({ open, version, onClose }: HistoryPanelProps) {
           <div>
             <h2 className="text-lg font-medium">Scan history</h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Last {entries.length} scan{entries.length === 1 ? "" : "s"} (kept locally)
+              {isTauri
+                ? "Persistent snapshots, kept locally with bounded retention"
+                : "Last entry kept locally (demo mode)"}
             </p>
           </div>
           <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close history">
@@ -69,8 +146,46 @@ export function HistoryPanel({ open, version, onClose }: HistoryPanelProps) {
           </Button>
         </div>
 
+        {isTauri && (
+          <div className="flex gap-1 border-b border-border px-6 pt-2" role="tablist">
+            {(["scans", "snapshots", "devices", "schedules"] as Tab[]).map((t) => (
+              <button
+                key={t}
+                role="tab"
+                aria-selected={tab === t}
+                onClick={() => setTab(t)}
+                className={cn(
+                  "rounded-t-md px-3 py-1.5 text-xs font-medium capitalize",
+                  tab === t
+                    ? "border border-b-0 border-border bg-background text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+        )}
+
         <div className="max-h-[60vh] overflow-y-auto px-6 py-4">
-          {entries.length === 0 ? (
+          {isTauri && tab === "snapshots" ? (
+            <SnapshotTab
+              snapshots={snapshots}
+              retention={retention}
+              baseId={baseId}
+              compId={compId}
+              diff={diff}
+              onBase={setBaseId}
+              onComp={setCompId}
+              onCompare={runCompare}
+              onDelete={handleDelete}
+              onRetention={handleRetention}
+            />
+          ) : isTauri && tab === "devices" ? (
+            <DeviceTab timelines={timelines} />
+          ) : isTauri && tab === "schedules" ? (
+            <ScheduleTab schedules={schedules} onChange={updateSchedules} />
+          ) : entries.length === 0 ? (
             <p className="py-8 text-center text-sm text-muted-foreground">
               No scans recorded yet — run a scan and it will appear here.
             </p>
@@ -109,7 +224,7 @@ export function HistoryPanel({ open, version, onClose }: HistoryPanelProps) {
           )}
         </div>
 
-        {entries.length > 0 && (
+        {(!isTauri || tab === "scans") && entries.length > 0 && (
           <div className="flex items-center justify-end border-t border-border px-6 py-3">
             <Button variant="outline" onClick={handleClear}>
               Clear history

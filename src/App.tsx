@@ -14,7 +14,8 @@ import { HostDetail } from "@/components/HostDetail";
 import { ScanProgressBar } from "@/components/ScanProgressBar";
 import { cn, parseSubnet, sameHostInfo } from "@/lib/utils";
 import { usePanelWidth } from "@/lib/usePanelWidth";
-import { recordScan } from "@/lib/history";
+import { persistScanOutcome } from "@/lib/scan-outcome";
+import { useScheduleRunner } from "@/hooks/useScheduleRunner";
 import type { HostState, AppState, HostInfo } from "@/types";
 
 function App() {
@@ -70,6 +71,9 @@ function App() {
 
   // Hosts currently displayed (from the last completed scan) — used as the diff baseline for the next scan.
   const previousHostsRef = useRef<Record<string, HostInfo>>({});
+  // Set when the user presses Stop; consumed by the completion handler to
+  // classify the partial result as a cancelled scan (issue #15).
+  const cancelledScanRef = useRef(false);
   // Hosts from the scan BEFORE the current one — what render classifies against.
   // Kept separate from previousHostsRef so classification survives the success handler.
   const baselineRef = useRef<Record<string, HostInfo>>({});
@@ -159,32 +163,17 @@ function App() {
         scanOptionsRef.current
       );
 
-      // The hosts shown before this scan are what we diff against now.
+      // A scan stopped via Stop returns only the hosts found so far; persistScanOutcome
+      // marks it "cancelled" and keeps the old baseline (no mass-removal false positives).
+      const cancelled = cancelledScanRef.current;
+      cancelledScanRef.current = false;
       const baseline = previousHostsRef.current;
       baselineRef.current = baseline;
-      previousHostsRef.current = result.hosts;
+      if (!cancelled) previousHostsRef.current = result.hosts;
 
-      // Record a history entry for the timeline panel.
-      let added = 0, modified = 0, unchanged = 0;
-      for (const [ip, info] of Object.entries(result.hosts)) {
-        const before = baseline[ip];
-        if (!before) {
-          added++;
-          continue;
-        }
-        if (sameHostInfo(before, info)) unchanged++;
-        else modified++;
-      }
-      const removed = Object.keys(baseline).filter(ip => !(ip in result.hosts)).length;
-      recordScan({
-        timestamp: Date.now(),
-        subnet: result.subnet,
-        hostCount: Object.keys(result.hosts).length,
-        durationMs: result.scanTime,
-        added, modified, unchanged, removed,
-      });
+      const counts = persistScanOutcome(result, baseline, cancelled);
       setHistoryVersion(v => v + 1);
-      setScanSummary({ added, modified, unchanged, removed });
+      setScanSummary(counts);
 
       setState(prev => ({
         ...prev,
@@ -241,8 +230,15 @@ function App() {
     return () => clearTimeout(id);
   }, [monitorInterval, state.scanStatus, startScan]);
 
+  // Local opt-in scheduled scans (issue #15); logic lives in the hook.
+  useScheduleRunner(state.scanStatus === 'scanning', startScan);
+
   const stopScan = useCallback(async () => {
     try {
+      // The backend returns the partial host map when stopped; flag it so the
+      // completion handler records the scan as "cancelled" instead of letting
+      // it masquerade as a complete inventory.
+      cancelledScanRef.current = true;
       await runStopScan();
       setState(prev => ({
         ...prev,
