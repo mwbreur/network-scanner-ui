@@ -1,0 +1,169 @@
+// Scan profiles (issue #16): local persistence, presets and import/export.
+// The Rust backend re-validates everything server-side; these checks exist
+// only to give fast, actionable feedback in the UI.
+
+export const PROFILE_SCHEMA_VERSION = 1;
+export const MAX_TOTAL_TARGETS = 4096;
+export const MIN_PREFIX = 16;
+export const MAX_PREFIX = 30;
+export const MAX_PORTS = 256;
+export const MAX_CONCURRENCY = 64;
+
+export interface ScanProfile {
+  name: string;
+  targets: string[]; // IPv4 CIDRs, e.g. "192.168.1.0/24"
+  ports: number[];
+  timeoutMs?: number | null;
+  concurrency?: number | null;
+}
+
+export interface ProfileFile {
+  schemaVersion: number;
+  profiles: ScanProfile[];
+}
+
+export interface PreflightSummary {
+  profileName: string;
+  targetCount: number;
+  portCount: number;
+  probeCount: number;
+  allTargetsLocal: boolean;
+  localIp?: string | null;
+}
+
+const STORAGE_KEY = "nsr-scan-profiles";
+
+// ---- wire format helpers (backend uses snake_case) ----
+
+export function toWire(p: ScanProfile) {
+  return {
+    name: p.name,
+    targets: p.targets,
+    ports: p.ports,
+    timeout_ms: p.timeoutMs ?? null,
+    concurrency: p.concurrency ?? null,
+  };
+}
+
+function fromWire(raw: Record<string, unknown>): ScanProfile {
+  return {
+    name: String(raw.name ?? ""),
+    targets: Array.isArray(raw.targets) ? raw.targets.map(String) : [],
+    ports: Array.isArray(raw.ports) ? raw.ports.map(Number) : [],
+    timeoutMs: typeof raw.timeout_ms === "number" ? raw.timeout_ms : null,
+    concurrency: typeof raw.concurrency === "number" ? raw.concurrency : null,
+  };
+}
+
+// ---- validation mirroring src-tauri/src/profiles.rs ----
+
+function parseCidr(raw: string): { error: string } | { ok: true } {
+  const [base, mask] = raw.split("/");
+  if (!base || !mask) return { error: `Target '${raw}' must be CIDR notation like 192.168.1.0/24` };
+  const octets = base.trim().split(".").map(Number);
+  if (octets.length !== 4 || octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) {
+    return { error: `'${base}' is not a valid IPv4 address` };
+  }
+  const prefix = Number(mask);
+  if (!Number.isInteger(prefix) || prefix < MIN_PREFIX || prefix > MAX_PREFIX) {
+    return { error: `Target '${raw}': prefix /${mask} out of range (/${MIN_PREFIX}-/${MAX_PREFIX})` };
+  }
+  // Host bits must be zero.
+  const addr = ((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0;
+  const maskValue = prefix === 0 ? 0 : (0xFFFFFFFF << (32 - prefix)) >>> 0;
+  if ((addr & ~maskValue) >>> 0 !== 0) {
+    const network = (addr & maskValue) >>> 0;
+    const fixed = [(network >>> 24) & 255, (network >>> 16) & 255, (network >>> 8) & 255, network & 255].join(".");
+    return { error: `Target '${raw}' is ambiguous: try ${fixed}/${prefix}` };
+  }
+  return { ok: true };
+}
+
+export function validateProfile(p: ScanProfile): { error: string } | { profile: ScanProfile } {
+  const name = p.name.trim();
+  if (!name) return { error: "Profile name is empty" };
+  if ([...name].length > 40) return { error: "Profile name is longer than 40 characters" };
+  if (!p.targets.length) return { error: "Profile has no targets" };
+  if (!p.ports.length) return { error: `Profile '${name}' has no ports` };
+  if (p.ports.length > MAX_PORTS) return { error: `Profile '${name}': too many ports (max ${MAX_PORTS})` };
+  if (p.ports.some((port) => !Number.isInteger(port) || port < 1 || port > 65535)) {
+    return { error: `Profile '${name}': every port must be 1-65535` };
+  }
+  if (p.timeoutMs != null && (p.timeoutMs < 50 || p.timeoutMs > 10_000)) {
+    return { error: `Profile '${name}': timeout must be 50-10000 ms` };
+  }
+  if (p.concurrency != null && (p.concurrency < 1 || p.concurrency > MAX_CONCURRENCY)) {
+    return { error: `Profile '${name}': concurrency must be 1-${MAX_CONCURRENCY}` };
+  }
+  let total = 0;
+  for (const target of p.targets) {
+    const check = parseCidr(target.trim());
+    if ("error" in check) return check;
+    const prefix = Number(target.split("/")[1]);
+    total += 2 ** (32 - prefix);
+    if (total > MAX_TOTAL_TARGETS) {
+      return { error: `Targets exceed the ${MAX_TOTAL_TARGETS}-address cap after adding '${target}'` };
+    }
+  }
+  const ports = [...new Set(p.ports)].sort((a, b) => a - b);
+  return { profile: { name, targets: p.targets.map((t) => t.trim()), ports, timeoutMs: p.timeoutMs ?? null, concurrency: p.concurrency ?? null } };
+}
+
+// ---- presets ----
+
+export function presetQuickDiscovery(targets: string[]): ScanProfile {
+  return { name: "Quick discovery", targets, ports: [80, 443], timeoutMs: 300, concurrency: 32 };
+}
+
+export function presetStandardInventory(targets: string[]): ScanProfile {
+  return { name: "Standard inventory", targets, ports: [22, 80, 443, 445, 3389, 8080], timeoutMs: 1000, concurrency: 16 };
+}
+
+// ---- storage ----
+
+export function loadProfiles(): ScanProfile[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as ProfileFile;
+    return Array.isArray(parsed.profiles) ? parsed.profiles : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveProfiles(profiles: ScanProfile[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ schemaVersion: PROFILE_SCHEMA_VERSION, profiles } satisfies ProfileFile));
+  } catch {
+    // storage unavailable — profiles are best-effort
+  }
+}
+
+// ---- import / export ----
+
+export function exportProfilesJson(profiles: ScanProfile[]): string {
+  return JSON.stringify({ schemaVersion: PROFILE_SCHEMA_VERSION, profiles }, null, 2);
+}
+
+export function importProfilesJson(json: string): { profiles: ScanProfile[] } | { error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return { error: "File is not valid JSON" };
+  }
+  const file = parsed as ProfileFile;
+  if (typeof file?.schemaVersion !== "number") return { error: "Missing schemaVersion" };
+  if (file.schemaVersion > PROFILE_SCHEMA_VERSION) {
+    return { error: `File schema v${file.schemaVersion} is newer than this app (v${PROFILE_SCHEMA_VERSION})` };
+  }
+  if (!Array.isArray(file.profiles) || file.profiles.length === 0) return { error: "No profiles in file" };
+  const valid: ScanProfile[] = [];
+  for (const raw of file.profiles) {
+    const profile = fromWire(raw as unknown as Record<string, unknown>);
+    if (!profile.name) return { error: "A profile in the file has no name" };
+    valid.push(profile);
+  }
+  return { profiles: valid };
+}

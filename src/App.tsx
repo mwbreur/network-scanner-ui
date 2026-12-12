@@ -1,7 +1,9 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { getSavedState, startScan as runScan, stopScan as runStopScan, isTauri } from "@/lib/backend";
+import { getSavedState, startScan as runScan, stopScan as runStopScan, preflightScan, isTauri } from "@/lib/backend";
+import { ProfilePanel } from "@/components/ProfilePanel";
+import type { ScanProfile } from "@/lib/profiles";
 import type { ScanOptions } from "@/lib/backend";
 import { exportHosts } from "@/lib/export";
 import { ScanSettings } from "@/components/ScanSettings";
@@ -49,6 +51,9 @@ function App() {
       return 0;
     }
   });
+  const [profilesOpen, setProfilesOpen] = useState(false);
+  // Pre-flight confirmation for a profile scan: exact scope before anything is sent.
+  const [pendingProfile, setPendingProfile] = useState<{ profile: ScanProfile; summary: import("@/lib/profiles").PreflightSummary | null; error: string | null } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyVersion, setHistoryVersion] = useState(0);
   // Summary of the last completed scan, shown as a transient toast.
@@ -111,6 +116,18 @@ function App() {
       document.documentElement.classList.toggle('dark', newTheme === 'dark');
       return { ...prev, theme: newTheme };
     });
+  }, []);
+
+  // Show the exact scope of a profile scan and only start after confirmation.
+  const confirmProfileScan = useCallback(async (profile: ScanProfile) => {
+    setProfilesOpen(false);
+    setPendingProfile({ profile, summary: null, error: null });
+    try {
+      const summary = await preflightScan(profile);
+      setPendingProfile({ profile, summary, error: null });
+    } catch (e) {
+      setPendingProfile({ profile, summary: null, error: String(e) });
+    }
   }, []);
 
   const startScan = useCallback(async () => {
@@ -193,6 +210,16 @@ function App() {
       }));
     }
   }, []);
+
+  // Confirmed profile scan: persist the scope as the active options, then run.
+  const launchProfileScan = useCallback((profile: ScanProfile) => {
+    setPendingProfile(null);
+    const options: ScanOptions = { ports: profile.ports, targets: profile.targets };
+    scanOptionsRef.current = options;
+    setScanOptions(options);
+    localStorage.setItem("nsr-scan-options", JSON.stringify(options));
+    void startScan();
+  }, [startScan]);
 
   // Auto-dismiss the scan-summary toast after a few seconds.
   useEffect(() => {
@@ -293,6 +320,7 @@ function App() {
         onScan={startScan}
         onStop={stopScan}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenProfiles={() => setProfilesOpen(true)}
         onExport={(format) => { if (hosts.length > 0) exportHosts(hosts, format); }}
         isDark={theme === 'dark'}
         isDemo={!isTauri}
@@ -388,6 +416,43 @@ function App() {
         version={historyVersion}
         onClose={() => setHistoryOpen(false)}
       />
+
+      <ProfilePanel
+        open={profilesOpen}
+        defaultSubnet={subnet && subnet !== 'Detecting...' ? subnet : ''}
+        onClose={() => setProfilesOpen(false)}
+        onPickProfile={(profile) => void confirmProfileScan(profile)}
+      />
+
+      {/* Pre-flight confirmation: exact scope before anything hits the wire. */}
+      {pendingProfile && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-xl" role="dialog" aria-label="Confirm scan scope">
+            <h2 className="mb-2 text-lg font-semibold">Scan “{pendingProfile.profile.name}”?</h2>
+            {pendingProfile.error && <p className="text-sm text-red-400">{pendingProfile.error}</p>}
+            {!pendingProfile.error && !pendingProfile.summary && <p className="text-sm text-muted-foreground">Validating scope…</p>}
+            {pendingProfile.summary && (
+              <div className="space-y-2 text-sm">
+                <p className="font-mono text-muted-foreground">{pendingProfile.profile.targets.join(", ")}</p>
+                <p>{pendingProfile.summary.targetCount} hosts · {pendingProfile.summary.portCount} ports · <strong>{pendingProfile.summary.probeCount.toLocaleString()} probes</strong></p>
+                {!pendingProfile.summary.allTargetsLocal && (
+                  <p className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-amber-400">
+                    Heads up: some targets are not on your directly connected network.
+                  </p>
+                )}
+              </div>
+            )}
+            <div className="mt-4 flex justify-end gap-2">
+              <button className="rounded px-3 py-1.5 text-sm hover:bg-accent" onClick={() => setPendingProfile(null)}>Cancel</button>
+              <button className="rounded bg-primary px-3 py-1.5 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                disabled={!pendingProfile.summary}
+                onClick={() => launchProfileScan(pendingProfile.profile)}>
+                Start scan
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

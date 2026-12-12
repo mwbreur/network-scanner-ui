@@ -2,6 +2,7 @@
 // in the browser (GitHub Pages demo). The UI never talks to @tauri-apps directly.
 
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { toWire, validateProfile, type PreflightSummary, type ScanProfile } from "@/lib/profiles";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import type { HostInfo, ScanProgress, ScanResult } from "@/types";
 
@@ -54,6 +55,8 @@ const MOCK_ARP_DEVICES: Array<{ ip: string; oui?: string }> = [
 export interface ScanOptions {
   ports?: number[];
   subnet?: string;
+  /** Profile-style CIDR targets; take precedence over `subnet` in the backend. */
+  targets?: string[];
 }
 
 // Demo-mode device intelligence so the browser build shows the same fields as
@@ -211,12 +214,35 @@ export async function startScan(
       return await tauriInvoke<ScanResult>("start_scan", {
         ports: options?.ports ?? null,
         subnet: options?.subnet ?? null,
+        targets: options?.targets ?? null,
       });
     } finally {
       unlisten();
     }
   }
   return mockScan(onProgress, options);
+}
+
+/** Exact scope + probe count for a profile, validated backend-side. */
+export async function preflightScan(profile: ScanProfile): Promise<PreflightSummary> {
+  if (isTauri) {
+    return tauriInvoke<PreflightSummary>("preflight_scan_profile", {
+      profileJson: JSON.stringify(toWire(profile)),
+    });
+  }
+  // Demo mode: approximate the summary locally from the same validation rules.
+  const check = validateProfile(profile);
+  if ("error" in check) throw new Error(check.error);
+  let targetCount = 0;
+  for (const t of check.profile.targets) targetCount += 2 ** (32 - Number(t.split("/")[1]));
+  return {
+    profileName: check.profile.name,
+    targetCount,
+    portCount: check.profile.ports.length,
+    probeCount: targetCount * check.profile.ports.length,
+    allTargetsLocal: true,
+    localIp: "192.168.1.50",
+  };
 }
 
 export async function wakeOnLan(mac: string): Promise<void> {
