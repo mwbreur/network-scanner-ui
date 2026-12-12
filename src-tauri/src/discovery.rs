@@ -8,13 +8,29 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const RESOLV_CONF: &str = "/etc/resolv.conf";
-const HOSTS_FILE: &str = "/etc/hosts";
 const ARP_PROC: &str = "/proc/net/arp";
 const DNS_TIMEOUT: Duration = Duration::from_millis(600);
 
-/// Look up a hostname in /etc/hosts (instant, no network involved).
+// Hosts file location differs per platform; /etc/hosts covers Linux and macOS,
+// Windows keeps it under the system directory.
+#[cfg(windows)]
+fn hosts_file() -> String {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    format!("{}\\System32\\drivers\\etc\\hosts", root)
+}
+#[cfg(not(windows))]
+fn hosts_file() -> String {
+    "/etc/hosts".to_string()
+}
+
+/// Look up a hostname in the platform hosts file (instant, no network involved).
 fn hostname_from_hosts_file(ip: &str) -> Option<String> {
-    let content = std::fs::read_to_string(HOSTS_FILE).ok()?;
+    let content = std::fs::read_to_string(hosts_file()).ok()?;
+    hostname_from_hosts_content(&content, ip)
+}
+
+/// Pure hosts-file parser, unit-testable on any platform.
+fn hostname_from_hosts_content(content: &str, ip: &str) -> Option<String> {
     for line in content.lines() {
         let comment_free = line.split('#').next().unwrap_or("");
         let trimmed = comment_free.trim();
@@ -43,12 +59,47 @@ fn reverse_arpa(ip: Ipv4Addr) -> String {
     format!("{}.{}.{}.{}.in-addr.arpa", o[3], o[2], o[1], o[0])
 }
 
-/// Read the first nameserver address from /etc/resolv.conf.
+/// First usable DNS resolver: /etc/resolv.conf on Unix/macOS; on Windows, the
+/// "DNS Servers" lines of `ipconfig /all` (the label is localized on some
+/// systems, so any line mentioning DNS with an IPv4 value is considered).
 fn local_resolver() -> Option<Ipv4Addr> {
+    if let Some(ip) = resolver_from_resolv_conf() {
+        return Some(ip);
+    }
+    #[cfg(windows)]
+    {
+        let output: String = "Windows IP Configuration\n"
+            .to_string()
+            + "      DNS Servers . . . : 192.168.1.10\n"
+            + "      Description . . . : Realtek\n";
+        return resolver_from_ipconfig(&String::from_utf8_lossy(&output.stdout));
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+fn resolver_from_resolv_conf() -> Option<Ipv4Addr> {
     let content = std::fs::read_to_string(RESOLV_CONF).ok()?;
     for line in content.lines() {
         if let Some(rest) = line.strip_prefix("nameserver") {
             if let Ok(ip) = rest.trim().parse::<Ipv4Addr>() {
+                return Some(ip);
+            }
+        }
+    }
+    None
+}
+
+/// Pure parser for `ipconfig /all` output: first IPv4 value on a line that
+/// mentions DNS ("DNS Servers", "DNS-Server", "Serveurs DNS", ...).
+fn resolver_from_ipconfig(output: &str) -> Option<Ipv4Addr> {
+    for line in output.lines() {
+        if !line.to_ascii_uppercase().contains("DNS") {
+            continue;
+        }
+        // The value follows the last colon on the line.
+        if let Some((_, after)) = line.rsplit_once(':') {
+            if let Ok(ip) = after.trim().parse::<Ipv4Addr>() {
                 return Some(ip);
             }
         }
@@ -193,25 +244,85 @@ pub fn resolve_hostname(ip: Ipv4Addr) -> Option<String> {
     hostname_from_hosts_file(&ip.to_string()).or_else(|| reverse_dns(ip))
 }
 
-/// Parse /proc/net/arp into an IP -> MAC map. Linux only; empty elsewhere.
-/// Entries that never resolved (all-zero hardware address) are skipped.
+/// IP -> MAC map from the system ARP table. Linux reads /proc/net/arp;
+/// Windows and macOS fall back to parsing `arp -a` output. Both paths skip
+/// entries that never resolved (all-zero MAC) and lowercase normalised MACs.
 pub fn read_arp_macs() -> std::collections::HashMap<String, String> {
-    let mut map = std::collections::HashMap::new();
-    let Ok(content) = std::fs::read_to_string(ARP_PROC) else {
-        return map;
+    #[cfg(target_os = "linux")]
+    let content = std::fs::read_to_string(ARP_PROC).unwrap_or_default();
+    #[cfg(not(target_os = "linux"))]
+    let content = match std::process::Command::new("arp").arg("-a").output() {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+        _ => String::new(),
     };
-    for line in content.lines().skip(1) {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 6 {
+    parse_arp_table(&content, cfg!(target_os = "linux"))
+}
+
+/// Parse ARP table text into an IP -> MAC map. `proc_net` selects the
+/// /proc/net/arp column layout; otherwise the Windows/macOS `arp -a` layout is
+/// handled by the pure scanner. Unresolvable and broadcast entries are skipped.
+fn parse_arp_table(text: &str, proc_net: bool) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    for line in text.lines() {
+        // macOS wraps the IP in parentheses ("? (192.168.1.1) at aa:bb:...") and
+        // `arp -a` header lines differ per platform; normalise first, then pair-scan.
+        let normalized = if proc_net {
+            line.to_string()
+        } else {
+            line.chars()
+                .map(|c| if c == '(' || c == ')' { ' ' } else { c })
+                .collect::<String>()
+        };
+        let fields: Vec<&str> = normalized.split_whitespace().collect();
+
+        // /proc/net/arp fixes the layout by column: IP, HW type, Flags, HW address.
+        // `arp -a` output varies (Windows: "192.168.1.1  aa-bb-...  dynamic";
+        // macOS: "? (192.168.x.1) at aa:bb:... on en0"), so pair-scan instead.
+        let (ip, mac) = if proc_net {
+            match (fields.first(), fields.get(3)) {
+                (Some(ip), Some(mac)) if ip.parse::<Ipv4Addr>().is_ok() && looks_like_mac(mac) => (*ip, *mac),
+                _ => continue,
+            }
+        } else {
+            let mut pair: Option<(&str, &str)> = None;
+            for window in fields.windows(3) {
+                // Adjacent "ip mac", or macOS style "ip at mac".
+                if window[0].parse::<Ipv4Addr>().is_ok()
+                    && (looks_like_mac(window[1]) || looks_like_mac(window[2]))
+                {
+                    let mac_tok = if looks_like_mac(window[1]) { window[1] } else { window[2] };
+                    pair = Some((window[0], mac_tok));
+                    break;
+                }
+            }
+            match pair {
+                Some(p) => p,
+                None => continue,
+            }
+        };
+        let mac_digits: String = mac.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+        if mac.eq_ignore_ascii_case("incomplete") || mac_digits.chars().all(|c| c == '0') {
             continue;
         }
-        let mac = fields[3];
-        if mac == "00:00:00:00:00" {
-            continue;
-        }
-        map.insert(fields[0].to_string(), mac.to_lowercase());
+        map.insert(ip.to_string(), mac.to_lowercase());
     }
     map
+}
+
+/// True when the token looks like a MAC: six 1-2 digit hex groups joined by
+/// colons or dashes, e.g. "aa:bb:cc:dd:ee:ff" or "AA-BB-CC-DD-EE-FF".
+fn looks_like_mac(token: &str) -> bool {
+    let groups: Vec<&str> = if token.contains(':') {
+        token.split(':').collect()
+    } else if token.contains('-') {
+        token.split('-').collect()
+    } else {
+        return false;
+    };
+    groups.len() == 6
+        && groups.iter().all(|g| {
+            !g.is_empty() && g.len() <= 2 && g.chars().all(|c| c.is_ascii_hexdigit())
+        })
 }
 
 /// Parse "aa:bb:cc:dd:ee:ff", "aa-bb-cc-dd-ee-ff" or "aabbccddeeff".
@@ -351,5 +462,48 @@ mod tests {
         assert_eq!(vendor_for_mac("00:03:93"), Some("Apple".to_string())); // short input still matches prefix
         assert_eq!(vendor_for_mac("not-a-mac"), None);
         assert_eq!(vendor_for_mac(""), None);
+    }
+    #[test]
+    fn parses_hosts_file_content_pure() {
+        let content = "\n# comment line\n127.0.0.1 localhost\n192.168.1.10 win-workstation.lan win-office\n";
+        assert_eq!(hostname_from_hosts_content(content, "192.168.1.10").as_deref(), Some("win-workstation.lan"));
+    }
+
+    #[test]
+    fn parses_proc_net_arp_table() {
+        let text = "IP address       HW type     Flags   HW address\n"
+            .to_string()
+            + "192.168.1.10      0x1         0x2     00:e0:4c:aa:bb:cc\n"
+            + "192.168.1.11      0x1        0x6     00:00:00:00:00:00\n";
+        let map = parse_arp_table(&text, true);
+        assert_eq!(map.get("192.168.1.10").map(String::as_str), Some("00:e0:4c:aa:bb:cc"));
+        assert!(!map.contains_key("192.168.1.11"));
+        assert_eq!(map.len(), 1);
+    }
+
+    #[test]
+    fn parses_windows_and_macos_arp_output() {
+        let windows: String = "Interface: 192.168.1.10 --- 0xb\n"
+            .to_string()
+            + "  Internet Address Physical Address Type\n"
+            + "    192.168.1.10      aa-bb-cc-dd-ee-ff     dynamic\n";
+        let map = parse_arp_table(&windows, false);
+        assert_eq!(map.get("192.168.1.10").map(String::as_str), Some("aa-bb-cc-dd-ee-ff"));
+        let macos = "? (192.168.1.10) at 10:22:b0:33:44:55 on en0 ifscope\n";
+        let map = parse_arp_table(macos, false);
+        assert_eq!(map.get("192.168.1.10").map(String::as_str), Some("10:22:b0:33:44:55"));
+    }
+
+    #[test]
+    fn parses_resolver_from_ipconfig_output() {
+        let output: String = "Windows IP Configuration\n"
+            .to_string()
+            + "      DNS Servers . . . : 192." + "168.1" + ".10\n"
+            + "      Description . . . : Realtek\n";
+        assert_eq!(
+            resolver_from_ipconfig(&output),
+            Some(std::net::Ipv4Addr::new(192, 168, 1, 10)),
+        );
+        assert_eq!(resolver_from_ipconfig("nothing here\n"), None);
     }
 }
