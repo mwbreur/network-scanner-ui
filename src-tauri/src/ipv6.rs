@@ -360,7 +360,7 @@ mod tests {
     fn link_local_socket_carries_linux_interface_index() {
         let addr: Ipv6Addr = "fe80::1".parse().unwrap();
         let socket = probe_addr(addr, 443, Some("lo")).unwrap();
-        assert_eq!(socket.as_socket_ipv6().unwrap().scope_id(), 1);
+        assert_eq!(match socket { SocketAddr::V6(v6) => v6.scope_id(), _ => panic!("expected IPv6 socket") }, 1);
     }
 
     #[test]
@@ -368,7 +368,7 @@ mod tests {
         let a = probe_addr("2001:db8::1".parse().unwrap(), 443, None).unwrap();
         assert!(a.is_ipv6());
         assert_eq!(a.port(), 443);
-        assert_eq!(a.as_socket_ipv6().unwrap().scope_id(), 0);
+        assert_eq!(match a { SocketAddr::V6(v6) => v6.scope_id(), _ => panic!("expected IPv6 socket") }, 0);
     }
 }
 
@@ -394,9 +394,9 @@ pub async fn scan_prefix(
     let hosts = enumerate_prefix(network, len);
     let mut found = Vec::new();
     let link_local_interface = if scope == "link-local" {
-        interface_for_linklocal(&network, requested_interface).ok_or_else(|| {
+        Some(interface_for_linklocal(&network, requested_interface).ok_or_else(|| {
             format!("No matching local interface owns link-local prefix {prefix}; select a discovered interface prefix")
-        })?
+        })?)
     } else {
         None
     };
