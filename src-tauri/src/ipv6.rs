@@ -105,7 +105,7 @@ pub fn format_with_scope(addr: Ipv6Addr, interface: Option<&str>) -> String {
         if let Some(iface) = interface.filter(|s| !s.is_empty()) {
             return format!("{}%{}", addr, iface);
         }
-        return format!("{}%any", addr);
+        return addr.to_string();
     }
     addr.to_string()
 }
@@ -128,8 +128,27 @@ pub fn reverse_dns_name(addr: Ipv6Addr) -> String {
 
 /// Socket address for probing; scope id attached for link-local (Linux/Windows
 /// accept "%iface" via the OS resolver for in6_addr scope when provided this way).
-pub fn probe_addr(addr: Ipv6Addr, port: u16) -> SocketAddr {
-    SocketAddr::new(IpAddr::V6(addr), port)
+pub fn probe_addr(addr: Ipv6Addr, port: u16, interface: Option<&str>) -> Result<SocketAddr, String> {
+    let scope_id = match interface.filter(|name| !name.is_empty()) {
+        Some(name) if classify_prefix(addr) == "link-local" => {
+            interface_index(name).ok_or_else(|| format!("Could not resolve IPv6 interface scope '{name}'"))?
+        }
+        _ => 0,
+    };
+    Ok(SocketAddr::V6(std::net::SocketAddrV6::new(addr, port, 0, scope_id)))
+}
+
+#[cfg(target_os = "linux")]
+fn interface_index(name: &str) -> Option<u32> {
+    // Linux exposes the kernel interface index in sysfs. This avoids passing
+    // display-only interface names into a socket address without a scope ID.
+    let raw = std::fs::read_to_string(format!("/sys/class/net/{name}/ifindex")).ok()?;
+    raw.trim().parse().ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn interface_index(_name: &str) -> Option<u32> {
+    None
 }
 
 /// Discover local IPv6 interfaces and their on-link prefixes using platform
@@ -148,27 +167,41 @@ pub fn discover_interfaces() -> Vec<DiscoveredPrefix> {
 
 #[cfg(target_os = "linux")]
 fn discover_linux() -> Vec<DiscoveredPrefix> {
-    let mut out = Vec::new();
-    let Ok(ifaces) = std::fs::read_dir("/sys/class/net") else {
-        return out;
+    use std::collections::BTreeMap;
+
+    // /proc/net/if_inet6 is a single system-wide table. Read it once and use
+    // its sixth column for the actual interface name; iterating it once per
+    // /sys interface duplicates every address and mislabels its owner.
+    let Ok(raw) = std::fs::read_to_string("/proc/net/if_inet6") else {
+        return Vec::new();
     };
-    for entry in ifaces.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Ok(addrs) = std::fs::read_to_string(format!("/sys/class/net/{name}/addr_info"))
-            .or_else(|_| std::fs::read_to_string("/proc/net/if_inet6"))
-        else {
+    let mut unique: BTreeMap<(String, String), DiscoveredPrefix> = BTreeMap::new();
+    for line in raw.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 6 || cols[0].len() != 32 || !cols[0].bytes().all(|b| b.is_ascii_hexdigit()) {
             continue;
-        };
-        for line in addrs.lines() {
-            // addr_info lines carry the prefix length directly; if_inet6 gives
-            // hex addresses without a mask, so default those to /64 (the SLAAC
-            // standard) which is what on-link scanning needs anyway.
-            if let Some(prefix) = extract_prefix_linux(line, &name) {
-                out.push(prefix);
-            }
         }
+        let Some(addr) = from_str_hex32(cols[0]) else { continue; };
+        if addr.is_loopback() || addr.is_unspecified() || addr.is_multicast() {
+            continue;
+        }
+        let Ok(len) = cols[2].parse::<u8>() else { continue; };
+        if len > 128 { continue; }
+        let iface = cols[5].to_string();
+        let network = Ipv6Addr::from(mask_addr(u128::from(addr), len));
+        let key = (format!("{network}/{len}"), iface.clone());
+        let (first, last) = sample_range(network, len);
+        let total_addrs = 1u128.checked_shl((128 - len) as u32).unwrap_or(u128::MAX);
+        unique.entry(key).or_insert_with(|| DiscoveredPrefix {
+            prefix: format!("{network}/{len}"),
+            sample_first: first,
+            sample_last: last,
+            scope: classify_prefix(network).to_string(),
+            interface: Some(iface),
+            total_addrs,
+        });
     }
-    out
+    unique.into_values().collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -304,16 +337,17 @@ mod tests {
     fn link_local_keeps_scope_on_format() {
         let ll: Ipv6Addr = "fe80::1".parse().unwrap();
         assert_eq!(format_with_scope(ll, Some("eth0")), "fe80::1%eth0");
-        assert_eq!(format_with_scope(ll, None), "fe80::1%any");
+        assert_eq!(format_with_scope(ll, None), "fe80::1");
         let global: Ipv6Addr = "2001:db8::1".parse().unwrap();
         assert_eq!(format_with_scope(global, Some("eth0")), "2001:db8::1", "scope only applies to link-local");
     }
 
     #[test]
     fn probe_addr_is_family_v6() {
-        let a = probe_addr("2001:db8::1".parse().unwrap(), 443);
+        let a = probe_addr("2001:db8::1".parse().unwrap(), 443, None).unwrap();
         assert!(a.is_ipv6());
         assert_eq!(a.port(), 443);
+        assert_eq!(a.as_socket_ipv6().unwrap().scope_id(), 0);
     }
 }
 
@@ -337,11 +371,16 @@ pub async fn scan_prefix(
     }
     let hosts = enumerate_prefix(network, len);
     let mut found = Vec::new();
+    let link_local_interface = if scope == "link-local" {
+        interface_for_linklocal(&network).ok_or_else(|| {
+            format!("No local interface owns link-local prefix {prefix}; select a discovered interface prefix")
+        })?
+    } else {
+        None
+    };
     for addr in hosts {
-        // interface_for_linklocal already yields Option<String>; flatten rather
-        // than nesting it in another Option via then(|| ...).
-        let iface = if scope == "link-local" { interface_for_linklocal(&addr) } else { None };
-        match probe_host(addr, ports, timeout_ms).await {
+        let iface = link_local_interface.as_deref();
+        match probe_host(addr, ports, timeout_ms, iface).await {
             Some(mut info) => {
                 info.hostname = reverse_lookup(addr).await;
                 found.push((format_with_scope(addr, iface.as_deref()), info));
@@ -353,18 +392,15 @@ pub async fn scan_prefix(
 }
 
 /// Best-effort interface name for link-local scoping (Linux sysfs walk).
-fn interface_for_linklocal(_addr: &Ipv6Addr) -> Option<String> {
+fn interface_for_linklocal(network: &Ipv6Addr) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        // Any non-loopback interface with an IPv6 address qualifies; the OS
-        // resolves %scope at connect time. Return the first candidate found.
-        if let Ok(entries) = std::fs::read_dir("/sys/class/net") {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name == "lo" { continue; }
-                if std::path::Path::new(&entry.path()).join("addr_info").exists() {
-                    return Some(name);
-                }
+        let wanted = u128::from(*network);
+        for prefix in discover_linux() {
+            if prefix.scope != "link-local" { continue; }
+            let Ok((candidate, len)) = parse_prefix(&prefix.prefix) else { continue; };
+            if mask_addr(wanted, len) == u128::from(candidate) {
+                return prefix.interface;
             }
         }
     }
@@ -372,13 +408,13 @@ fn interface_for_linklocal(_addr: &Ipv6Addr) -> Option<String> {
 }
 
 /// TCP-probe one host across the port list (shared timeout with IPv4 scanner).
-async fn probe_host(addr: Ipv6Addr, ports: &[u16], timeout_ms: u64) -> Option<crate::HostInfo> {
+async fn probe_host(addr: Ipv6Addr, ports: &[u16], timeout_ms: u64, interface: Option<&str>) -> Option<crate::HostInfo> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut open_ports = vec![];
     let mut services = std::collections::HashMap::new();
     let mut min_latency: Option<u64> = None;
     for &port in ports {
-        let sa = probe_addr(addr, port);
+        let sa = probe_addr(addr, port, interface).ok()?;
         let started = std::time::Instant::now();
         if let Ok(Ok(mut stream)) = tokio::time::timeout(
             Duration::from_millis(timeout_ms),
