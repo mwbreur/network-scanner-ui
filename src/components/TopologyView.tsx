@@ -77,7 +77,8 @@ export default function TopologyView({ hosts, localIp, selectedIp, onSelectHost 
 
   const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     dragRef.current = { startX: e.clientX, startY: e.clientY, origView: view };
-    (e.target as Element).setPointerCapture?.(e.pointerId);
+    // Capture on the SVG root so drags keep tracking even over child nodes.
+    e.currentTarget.setPointerCapture?.(e.pointerId);
   };
   const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const d = dragRef.current;

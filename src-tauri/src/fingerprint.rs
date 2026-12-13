@@ -266,15 +266,7 @@ pub fn parse_get_response(data: &[u8]) -> Vec<(String, String)> {
     while let Some((0x30, varbind)) = read_tlv(&list, &mut lpos) {
         let mut vpos = 0;
         let Some((0x06, oid_bytes)) = read_tlv(&varbind, &mut vpos) else { continue };
-        // Decode OID bytes back to dotted string.
-        let first = oid_bytes.first().copied().unwrap_or(0);
-        let mut nums: Vec<u64> = vec![(first / 40) as u64, (first % 40) as u64];
-        let mut acc: u64 = 0;
-        for &b in oid_bytes.iter().skip(1) {
-            acc = (acc << 7) | (b & 0x7f) as u64;
-            if b & 0x80 == 0 { nums.push(acc); acc = 0; }
-        }
-        let oid_str = nums.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(".");
+        let oid_str = decode_oid_bytes(&oid_bytes);
         // Value: next TLV, accept OCTET STRING (0x04), skip others.
         let value = match read_tlv(&varbind, &mut vpos) {
             Some((0x04, v)) => String::from_utf8_lossy(&v).to_string(),
@@ -286,7 +278,7 @@ pub fn parse_get_response(data: &[u8]) -> Vec<(String, String)> {
 }
 
 /// Decode a dotted OID from raw BER bytes (used by tests + response parsing).
-pub fn decode_oid_bytes(bytes: &[u8]) -> String {
+pub(crate) fn decode_oid_bytes(bytes: &[u8]) -> String {
     let first = bytes.first().copied().unwrap_or(0);
     let mut nums: Vec<u64> = vec![(first / 40) as u64, (first % 40) as u64];
     let mut acc: u64 = 0;
@@ -297,11 +289,14 @@ pub fn decode_oid_bytes(bytes: &[u8]) -> String {
     nums.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(".")
 }
 
-// Global rate limiter: at most one SNMP probe per 50ms, max 64 per burst.
-struct SnmpLimiter { last: Option<Instant>, count: usize }
+// Global rate limiter: at most one SNMP probe per 50ms, max 64 per minute
+// (sliding window — the budget refreshes so a long session never permanently
+// disables probing after the first 64 probes).
+const SNMP_WINDOW: Duration = Duration::from_secs(60);
+struct SnmpLimiter { last: Option<Instant>, count: usize, window_start: Instant }
 fn limiter() -> &'static Mutex<SnmpLimiter> {
     static L: OnceLock<Mutex<SnmpLimiter>> = OnceLock::new();
-    L.get_or_init(|| Mutex::new(SnmpLimiter { last: None, count: 0 }))
+    L.get_or_init(|| Mutex::new(SnmpLimiter { last: None, count: 0, window_start: Instant::now() }))
 }
 
 pub const SNMP_MAX_PROBES_PER_BURST: usize = 64;
@@ -315,6 +310,11 @@ pub async fn snmp_probe(ip: Ipv4Addr, community: &str, timeout: Duration) -> Opt
     // is not Send, so it must never be alive across a suspension point.
     let wait = {
         let mut l = limiter().lock().ok()?;
+        // Refresh the burst budget once the window has elapsed.
+        if l.window_start.elapsed() >= SNMP_WINDOW {
+            l.window_start = Instant::now();
+            l.count = 0;
+        }
         if l.count >= SNMP_MAX_PROBES_PER_BURST { return None; }
         let w = l.last.map(|last| last.elapsed().saturating_sub(Duration::from_millis(50))).unwrap_or_default();
         l.last = Some(Instant::now() + w); // reserve the next slot now
