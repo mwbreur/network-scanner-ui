@@ -44,7 +44,8 @@ struct SockAddrIn6 {
     sin6_scope_id: u32,  // host byte order; interface index for link-local
 }
 
-extern "C" {
+// Rust 2024 requires `unsafe extern` for extern blocks.
+unsafe extern "C" {
     fn getifaddrs(ifap: *mut *mut IfAddrs) -> std::os::raw::c_int;
     fn freeifaddrs(ifa: *mut IfAddrs);
     // Prefixed name: the safe wrapper below is called `if_nametoindex` too,
