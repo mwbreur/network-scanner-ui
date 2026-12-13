@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react"
 import { getSavedState, startScan as runScan, stopScan as runStopScan, preflightScan, scanIpv6Prefix, isTauri } from "@/lib/backend";
 import { ProfilePanel } from "@/components/ProfilePanel";
 import type { ScanProfile } from "@/lib/profiles";
-import type { ScanOptions } from "@/lib/backend";
+import type { ScanOptions, SelectedIpv6Prefix } from "@/lib/backend";
 import { exportHosts } from "@/lib/export";
 import { ScanSettings } from "@/components/ScanSettings";
 import { HistoryPanel } from "@/components/HistoryPanel";
@@ -32,7 +32,14 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [scanOptions, setScanOptions] = useState<ScanOptions>(() => {
     try {
-      return JSON.parse(localStorage.getItem("nsr-scan-options") ?? "{}");
+      const parsed = JSON.parse(localStorage.getItem("nsr-scan-options") ?? "{}");
+      // Migrate selections saved by older versions (string[] -> scoped objects).
+      if (Array.isArray(parsed.ipv6Prefixes)) {
+        parsed.ipv6Prefixes = parsed.ipv6Prefixes.map((item: unknown) =>
+          typeof item === "string" ? { prefix: item } : item
+        );
+      }
+      return parsed;
     } catch {
       return {};
     }
@@ -40,7 +47,7 @@ function App() {
   const scanOptionsRef = useRef(scanOptions);
   scanOptionsRef.current = scanOptions;
 
-  const updateScanOptions = useCallback((ports: number[] | null, subnet: string | null, monitorInterval?: number, ipv6Prefixes?: string[]) => {
+  const updateScanOptions = useCallback((ports: number[] | null, subnet: string | null, monitorInterval?: number, ipv6Prefixes?: SelectedIpv6Prefix[]) => {
     const next: ScanOptions = {
       ports: ports ?? undefined,
       subnet: subnet ?? undefined,
@@ -182,16 +189,17 @@ function App() {
       // hosts into the same result. Failures are per-prefix and non-fatal.
       const v6Prefixes = scanOptionsRef.current.ipv6Prefixes ?? [];
       if (v6Prefixes.length > 0) {
-        for (const prefix of v6Prefixes) {
+        for (const selectedPrefix of v6Prefixes) {
           try {
             const v6 = await scanIpv6Prefix(
-              prefix,
+              selectedPrefix.prefix,
               (progress) => setState((prev) => ({ ...prev, scanProgress: progress })),
-              scanOptionsRef.current.ports
+              scanOptionsRef.current.ports,
+              selectedPrefix.interface
             );
             result.hosts = mergeHostMaps(result.hosts, v6.hosts);
           } catch (e) {
-            console.warn(`IPv6 prefix scan failed (${prefix}):`, e);
+            console.warn(`IPv6 prefix scan failed (${selectedPrefix.prefix}${selectedPrefix.interface ? `%${selectedPrefix.interface}` : ""}):`, e);
           }
         }
         result.totalScanned = Object.keys(result.hosts).length;
