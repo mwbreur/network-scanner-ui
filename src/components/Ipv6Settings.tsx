@@ -16,10 +16,12 @@ const SCOPE_COLORS: Record<string, string> = {
   other: "text-muted-foreground border-border",
 };
 
+interface SelectedPrefix { prefix: string; interface?: string; }
+
 interface Ipv6SettingsProps {
-  /** Currently selected prefixes (lowercase, trimmed). */
-  value: string[];
-  onChange: (prefixes: string[]) => void;
+  /** Selected prefixes retain their interface identity for link-local scans. */
+  value: SelectedPrefix[];
+  onChange: (prefixes: SelectedPrefix[]) => void;
 }
 
 export function Ipv6Settings({ value, onChange }: Ipv6SettingsProps) {
@@ -31,11 +33,14 @@ export function Ipv6Settings({ value, onChange }: Ipv6SettingsProps) {
     discoverIpv6Prefixes().then(setDiscovered).catch(() => setDiscovered([]));
   }, []);
 
-  const selected = new Set(value.map((v) => v.toLowerCase()));
+  const keyOf = (p: SelectedPrefix) => `${p.prefix.toLowerCase()}%${p.interface ?? ""}`;
+  const selected = new Set(value.map(keyOf));
 
-  const toggleDiscovered = (prefix: string) => {
-    const next = value.filter((v) => v.toLowerCase() !== prefix.toLowerCase());
-    if (!selected.has(prefix.toLowerCase())) next.push(prefix);
+  const toggleDiscovered = (item: DiscoveredIpv6Prefix) => {
+    const selectedItem: SelectedPrefix = { prefix: item.prefix, interface: item.interface };
+    const key = keyOf(selectedItem);
+    const next = value.filter((v) => keyOf(v) !== key);
+    if (!selected.has(key)) next.push(selectedItem);
     onChange(next);
   };
 
@@ -46,16 +51,17 @@ export function Ipv6Settings({ value, onChange }: Ipv6SettingsProps) {
       return;
     }
     const merged = [...value];
-    for (const p of parsed.prefixes) {
-      if (!merged.some((v) => v.toLowerCase() === p)) merged.push(p);
+    for (const prefix of parsed.prefixes) {
+      const item = { prefix };
+      if (!merged.some((v) => keyOf(v) === keyOf(item))) merged.push(item);
     }
     onChange(merged);
     setManual("");
     setError(null);
   };
 
-  const remove = (prefix: string) => {
-    onChange(value.filter((v) => v !== prefix));
+  const remove = (item: SelectedPrefix) => {
+    onChange(value.filter((v) => keyOf(v) !== keyOf(item)));
   };
 
   return (
@@ -68,13 +74,13 @@ export function Ipv6Settings({ value, onChange }: Ipv6SettingsProps) {
       ) : (
         <ul className="mt-1.5 space-y-1">
           {discovered.map((p) => (
-            <li key={p.prefix}>
+            <li key={`${p.prefix}%${p.interface ?? ""}`}>
               <label className="flex cursor-pointer items-center justify-between rounded-md border border-border bg-background px-2.5 py-1.5 text-xs hover:border-primary/40">
                 <span className="flex items-center gap-2">
                   <input
                     type="checkbox"
-                    checked={selected.has(p.prefix.toLowerCase())}
-                    onChange={() => toggleDiscovered(p.prefix)}
+                    checked={selected.has(keyOf(p))}
+                    onChange={() => toggleDiscovered(p)}
                     className="accent-primary"
                     aria-label={`Scan IPv6 prefix ${p.prefix}`}
                   />
@@ -106,12 +112,12 @@ export function Ipv6Settings({ value, onChange }: Ipv6SettingsProps) {
       {value.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-1.5">
           {value.map((p) => (
-            <Badge key={p} variant="outline" className="gap-1 py-0.5 pl-2 pr-1 font-mono text-[11px]">
-              {p}
+            <Badge key={keyOf(p)} variant="outline" className="gap-1 py-0.5 pl-2 pr-1 font-mono text-[11px]">
+              {p.prefix}{p.interface ? ` %${p.interface}` : ""}
               <button
                 onClick={() => remove(p)}
                 className="rounded px-1 text-muted-foreground hover:text-foreground"
-                aria-label={`Remove prefix ${p}`}
+                aria-label={`Remove prefix ${p.prefix}`}
               >
                 ×
               </button>
