@@ -316,7 +316,16 @@ async fn start_scan(
     // Profile-style targets (validated + expanded backend-side) take precedence
     // over the legacy single-/24 subnet parameter.
     let target_hosts: Vec<Ipv4Addr> = match targets {
-        Some(ref list) if !list.is_empty() => profiles::expand_targets(list)?,
+        Some(ref list) if !list.is_empty() => match profiles::expand_targets(list) {
+            Ok(hosts) => hosts,
+            Err(error) => {
+                if let Ok(mut scan_state) = state.lock() {
+                    scan_state.is_scanning = false;
+                    scan_state.should_stop = false;
+                }
+                return Err(error);
+            }
+        },
         _ => {
             let prefix = match parse_subnet_prefix(subnet.as_deref(), local_ip) {
                 Ok(prefix) => prefix,
