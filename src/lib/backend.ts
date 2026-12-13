@@ -52,6 +52,11 @@ const MOCK_ARP_DEVICES: Array<{ ip: string; oui?: string }> = [
   { ip: "192.168.1.17", oui: "00:03:93" }, // smart speaker — no open ports
 ];
 
+export interface SelectedIpv6Prefix {
+  prefix: string;
+  interface?: string;
+}
+
 export interface ScanOptions {
   ports?: number[];
   subnet?: string;
@@ -62,7 +67,7 @@ export interface ScanOptions {
   /** Maximum concurrent host probes (backend enforces 1–64). */
   concurrency?: number;
   /** Explicit IPv6 prefixes to sweep after the IPv4 scan (issue #14). */
-  ipv6Prefixes?: string[];
+  ipv6Prefixes?: SelectedIpv6Prefix[];
 }
 
 // Demo-mode device intelligence so the browser build shows the same fields as
@@ -277,12 +282,14 @@ export async function scanIpv6Prefix(
   prefix: string,
   onProgress: (p: ScanProgress) => void,
   ports?: number[],
+  interfaceName?: string,
 ): Promise<ScanResult> {
   const started = Date.now();
   if (isTauri) {
     const rows = await tauriInvoke<Array<[string, HostInfo]>>("scan_ipv6_prefix", {
       prefix,
       ports: ports ?? null,
+      interfaceName: interfaceName ?? null,
     });
     const hosts: Record<string, HostInfo> = {};
     for (const [ip, info] of rows) hosts[ip] = info;
