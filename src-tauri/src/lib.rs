@@ -9,6 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod discovery;
+mod dns;
 mod fingerprint;
 mod ipv6;
 mod profiles;

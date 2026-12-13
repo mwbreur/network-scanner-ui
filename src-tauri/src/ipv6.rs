@@ -358,6 +358,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn link_local_socket_carries_linux_interface_index() {
+        // Skip when sysfs is not mounted (minimal containers/chroots): the
+        // scope id is resolved through /sys/class/net, which may be absent.
+        if !std::path::Path::new("/sys/class/net/lo").exists() {
+            return;
+        }
         let addr: Ipv6Addr = "fe80::1".parse().unwrap();
         let socket = probe_addr(addr, 443, Some("lo")).unwrap();
         assert_eq!(match socket { SocketAddr::V6(v6) => v6.scope_id(), _ => panic!("expected IPv6 socket") }, 1);
@@ -477,20 +482,13 @@ async fn probe_host(addr: Ipv6Addr, ports: &[u16], timeout_ms: u64, interface: O
 }
 
 /// Resolve the ip6.arpa PTR name for an address; None when nothing is published.
+///
+/// Performs a real DNS PTR query (see [`crate::dns`]); `ToSocketAddrs` would
+/// only do forward A/AAAA resolution and never return the PTR record
+/// (issue #29). Falls back to the arpa name itself so the UI always shows
+/// some reverse-DNS evidence for v6 hosts.
 async fn reverse_lookup(addr: Ipv6Addr) -> Option<String> {
     let name = reverse_dns_name(addr);
-    let lookup_name = name.clone();
-    let resolved = tokio::task::spawn_blocking(move || {
-        // Blocking resolver: reverse the arpa name back to an address if a PTR exists.
-        let hit = std::net::ToSocketAddrs::to_socket_addrs(&lookup_name)
-            .ok()
-            .and_then(|mut it| it.next())
-            .map(|sa| sa.ip().to_string());
-        (lookup_name, hit)
-    })
-    .await
-    .ok()?;
-    // Prefer a real PTR record; otherwise fall back to the arpa name itself so
-    // the UI always shows some reverse-DNS evidence for v6 hosts.
-    Some(resolved.1.unwrap_or(resolved.0))
+    let ptr = crate::dns::ptr_lookup(&name, std::time::Duration::from_millis(1500)).await;
+    Some(ptr.unwrap_or(name))
 }
