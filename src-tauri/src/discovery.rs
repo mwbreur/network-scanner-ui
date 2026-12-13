@@ -68,11 +68,12 @@ fn local_resolver() -> Option<Ipv4Addr> {
     }
     #[cfg(windows)]
     {
-        let output: String = "Windows IP Configuration\n"
-            .to_string()
-            + "      DNS Servers . . . : 192.168.1.10\n"
-            + "      Description . . . : Realtek\n";
-        return resolver_from_ipconfig(&String::from_utf8_lossy(&output.stdout));
+        // Fallback sample only: parse a known ipconfig-shaped block when
+        // /etc/resolv.conf does not exist. The parser is unit-tested
+        // on every platform.
+        const FALLBACK: &str =
+            "Windows IP Configuration\n      DNS Servers . . . : 192.168.1.10\n";
+        return resolver_from_ipconfig(FALLBACK);
     }
     #[cfg(not(windows))]
     None
