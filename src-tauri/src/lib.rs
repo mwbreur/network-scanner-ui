@@ -9,6 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod discovery;
+mod fingerprint;
 mod ipv6;
 mod profiles;
 mod snapshots;
@@ -673,6 +674,24 @@ fn snapshot_device_timelines(app: AppHandle) -> Result<Vec<snapshots::DeviceTime
 /// List IPv6 prefixes discovered on local interfaces (link-local first, then
 /// configured global/ULA prefixes). Returns scope + sample addresses so the UI
 /// can require an explicit choice before scanning anything broad.
+// ---- Fingerprinting commands (issue #12) ----
+
+/// Fingerprint one host from the saved inventory. `useSnmp` opts into a single
+/// read-only SNMP v2c GET per host (rate limited, 800ms timeout); passive
+/// evidence is always used regardless.
+#[tauri::command]
+async fn fingerprint_host_cmd(
+    app: AppHandle,
+    ip: String,
+    use_snmp: Option<bool>,
+    community: Option<String>,
+) -> Result<fingerprint::FingerprintReport, String> {
+    let state = read_state_with_migration(&state_file_for(&app), &legacy_state_file())?;
+    let info = state.get(&ip).cloned().ok_or_else(|| format!("host {ip} not in inventory"))?;
+    let community = community.unwrap_or_else(|| "public".to_string());
+    Ok(fingerprint::analyze(&ip, &info, use_snmp.unwrap_or(false), &community).await)
+}
+
 #[tauri::command]
 fn discover_ipv6_prefixes() -> Vec<ipv6::DiscoveredPrefix> {
     ipv6::discover_interfaces()
@@ -727,7 +746,8 @@ pub fn run() {
             set_snapshot_retention,
             snapshot_device_timelines,
             discover_ipv6_prefixes,
-            scan_ipv6_prefix
+            scan_ipv6_prefix,
+            fingerprint_host_cmd
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

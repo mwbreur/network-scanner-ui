@@ -313,6 +313,61 @@ export async function scanIpv6Prefix(
   return { hosts, scanTime: Date.now() - started, totalScanned: Object.keys(hosts).length, subnet: prefix, localIp: "" };
 }
 
+// ---- Device fingerprinting (issue #12) ----
+
+export interface FingerprintEvidence {
+  source: string;
+  detail: string;
+  weight: number;
+}
+
+export interface FingerprintReport {
+  ip: string;
+  role: string;
+  confidence: number;
+  evidence: FingerprintEvidence[];
+  snmpDescription?: string | null;
+}
+
+/**
+ * Fingerprint one host from the saved inventory. `useSnmp` opts into a single
+ * read-only SNMP v2c GET (rate limited backend-side). Browser demo mode
+ * derives a passive heuristic report so the UI path stays exercisable.
+ */
+export async function fingerprintHost(ip: string, useSnmp: boolean): Promise<FingerprintReport> {
+  if (isTauri) {
+    const r = await tauriInvoke<any>("fingerprint_host_cmd", { ip, useSnmp });
+    return {
+      ip: r.ip,
+      role: r.role,
+      confidence: r.confidence,
+      evidence: r.evidence ?? [],
+      snmpDescription: r.snmpDescription ?? null,
+    };
+  }
+  // Demo: passive-only heuristic mirroring the backend's conservative scoring.
+  const saved = await getSavedState();
+  const info = saved[ip];
+  const ports = new Set(info?.open_ports ?? []);
+  let role = "unknown";
+  let weight = 0;
+  if (ports.has(9100) || ports.has(515)) { role = "printer"; weight = 0.5; }
+  else if (ports.has(2049)) { role = "nas"; weight = 0.5; }
+  else if (ports.has(554)) { role = "camera"; weight = 0.5; }
+  else if (ports.has(53) || ports.has(67)) { role = "gateway"; weight = 0.6; }
+  else if (ports.has(22) && (ports.has(80) || ports.has(443))) { role = "server"; weight = 0.2; }
+  const confidence = weight > 0 ? Math.round((weight / (weight + 0.5)) * 100) / 100 : 0;
+  return {
+    ip,
+    role,
+    confidence,
+    evidence: role !== "unknown"
+      ? [{ source: "ports", detail: `demo heuristic: open ports suggest ${role}`, weight }]
+      : [],
+    snmpDescription: null,
+  };
+}
+
 /** Exact scope + probe count for a profile, validated backend-side. */
 export async function preflightScan(profile: ScanProfile): Promise<PreflightSummary> {
   if (isTauri) {
