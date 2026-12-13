@@ -372,6 +372,7 @@ pub async fn scan_prefix(
     prefix: &str,
     ports: &[u16],
     timeout_ms: u64,
+    requested_interface: Option<&str>,
 ) -> Result<Vec<(String, crate::HostInfo)>, String> {
     let (network, len) = parse_prefix(prefix)?;
     // Guardrail: an explicit scope is required for broad prefixes. Link-local
@@ -385,8 +386,8 @@ pub async fn scan_prefix(
     let hosts = enumerate_prefix(network, len);
     let mut found = Vec::new();
     let link_local_interface = if scope == "link-local" {
-        interface_for_linklocal(&network).ok_or_else(|| {
-            format!("No local interface owns link-local prefix {prefix}; select a discovered interface prefix")
+        interface_for_linklocal(&network, requested_interface).ok_or_else(|| {
+            format!("No matching local interface owns link-local prefix {prefix}; select a discovered interface prefix")
         })?
     } else {
         None
@@ -405,12 +406,13 @@ pub async fn scan_prefix(
 }
 
 /// Best-effort interface name for link-local scoping (Linux sysfs walk).
-fn interface_for_linklocal(network: &Ipv6Addr) -> Option<String> {
+fn interface_for_linklocal(network: &Ipv6Addr, requested_interface: Option<&str>) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
         let wanted = u128::from(*network);
         for prefix in discover_linux() {
             if prefix.scope != "link-local" { continue; }
+            if requested_interface.is_some_and(|requested| prefix.interface.as_deref() != Some(requested)) { continue; }
             let Ok((candidate, len)) = parse_prefix(&prefix.prefix) else { continue; };
             if mask_addr(wanted, len) == u128::from(candidate) {
                 return prefix.interface;
