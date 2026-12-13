@@ -55,7 +55,7 @@ pub fn parse_prefix(raw: &str) -> Result<(Ipv6Addr, u8), String> {
 /// The shift amount is the number of *host* bits (`128 - len`); shifting by
 /// that count and inverting yields the network mask as a u128. Guarded with
 /// checked arithmetic so degenerate lengths clamp instead of underflowing.
-fn mask_addr(addr: u128, len: u8) -> u128 {
+pub(crate) fn mask_addr(addr: u128, len: u8) -> u128 {
     let host_bits = (128u32 - u32::from(len)).min(127);
     // Shift LEFT so the mask keeps the high (network) bits and zeroes host bits.
     let mask = u128::MAX << host_bits;
@@ -146,22 +146,40 @@ fn interface_index(name: &str) -> Option<u32> {
     raw.trim().parse().ok()
 }
 
-#[cfg(not(target_os = "linux"))]
+// macOS/BSD: resolve the scope id through libc's if_nametoindex so
+// link-local probes carry a real interface scope (issue #36).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn interface_index(name: &str) -> Option<u32> {
+    crate::ipv6_discover_bsd::if_nametoindex(name)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios")))]
 fn interface_index(_name: &str) -> Option<u32> {
+    // Windows link-local scope resolution is not wired yet; manual prefix
+    // entry remains available (issue #36 documented limitation).
     None
 }
 
 /// Discover local IPv6 interfaces and their on-link prefixes using platform
-/// APIs: sysfs on Linux, `getifaddrs` elsewhere. Never panics; returns an
-/// empty list when nothing is available.
+/// APIs: sysfs on Linux, `getifaddrs` on macOS/BSD, `GetAdaptersAddresses`
+/// on Windows (issue #36). Never panics; returns an empty list when nothing
+/// is available — manual prefix entry always remains usable.
 pub fn discover_interfaces() -> Vec<DiscoveredPrefix> {
     #[cfg(target_os = "linux")]
     {
         discover_linux()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        discover_generic()
+        crate::ipv6_discover_bsd::discover()
+    }
+    #[cfg(windows)]
+    {
+        crate::ipv6_discover_windows::discover()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios", windows)))]
+    {
+        Vec::new()
     }
 }
 
@@ -262,15 +280,7 @@ fn from_str_hex32(hex: &str) -> Option<Ipv6Addr> {
     Some(Ipv6Addr::from(out))
 }
 
-#[cfg(not(target_os = "linux"))]
-fn discover_generic() -> Vec<DiscoveredPrefix> {
-    // macOS/BSD/Windows: use the std-only fallback — read loopback-free
-    // candidates is not possible without libc; return empty and rely on
-    // manual prefix entry (documented limitation).
-    Vec::new()
-}
-
-fn sample_range(addr: Ipv6Addr, len: u8) -> (String, String) {
+pub(crate) fn sample_range(addr: Ipv6Addr, len: u8) -> (String, String) {
     let addrs = enumerate_prefix(addr, len);
     let first = addrs.first().copied().unwrap_or(addr);
     let last = addrs.last().copied().unwrap_or(addr);
@@ -418,13 +428,14 @@ pub async fn scan_prefix(
     Ok(found)
 }
 
-/// Best-effort interface name for link-local scoping (Linux sysfs walk).
+/// Best-effort interface name for link-local scoping. Uses the platform
+/// discovery path (sysfs on Linux, getifaddrs on macOS, GetAdaptersAddresses
+/// on Windows) so link-local scans are scoped on every supported OS.
 fn interface_for_linklocal(network: &Ipv6Addr, requested_interface: Option<&str>) -> Option<String> {
-    #[cfg(target_os = "linux")]
     {
         let wanted = u128::from(*network);
         let mut matched: Option<String> = None;
-        for prefix in discover_linux() {
+        for prefix in discover_interfaces() {
             if prefix.scope != "link-local" { continue; }
             if requested_interface.is_some_and(|requested| prefix.interface.as_deref() != Some(requested)) { continue; }
             let Ok((candidate, len)) = parse_prefix(&prefix.prefix) else { continue; };
@@ -439,7 +450,6 @@ fn interface_for_linklocal(network: &Ipv6Addr, requested_interface: Option<&str>
         }
         return matched;
     }
-    None
 }
 
 /// TCP-probe one host across the port list (shared timeout with IPv4 scanner).

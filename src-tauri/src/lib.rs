@@ -12,6 +12,11 @@ mod discovery;
 mod dns;
 mod fingerprint;
 mod ipv6;
+mod ipv6_discover;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod ipv6_discover_bsd;
+#[cfg(windows)]
+mod ipv6_discover_windows;
 mod profiles;
 mod snapshots;
 mod tls;
