@@ -216,7 +216,9 @@ pub fn build_get_request(community: &str, oid: &str) -> Vec<u8> {
     let req_id = ber_tlv(0x02, &[0x01, 0x2A]); // request-id placeholder
     let no_error = ber_tlv(0x02, &[0x00]);
     let no_error_index = ber_tlv(0x02, &[0x00]);
-    let varbind = ber_tlv(0x30, &ber_tlv(0x06, &encode_oid(oid))); // NULL value
+    let oid_tlv = ber_tlv(0x06, &encode_oid(oid));
+    let null_tlv = ber_tlv(0x05, &[]);
+    let varbind = ber_tlv(0x30, &[oid_tlv, null_tlv].concat());
     let varbind_list = ber_tlv(0x30, &[varbind].concat());
     let pdu = [version, community_tlv, req_id, no_error, no_error_index, varbind_list].concat();
     // Full message envelope: SEQUENCE { GetRequest } — mirrors the response
@@ -316,8 +318,12 @@ pub async fn snmp_probe(ip: Ipv4Addr, community: &str, timeout: Duration) -> Opt
             l.count = 0;
         }
         if l.count >= SNMP_MAX_PROBES_PER_BURST { return None; }
-        let w = l.last.map(|last| last.elapsed().saturating_sub(Duration::from_millis(50))).unwrap_or_default();
-        l.last = Some(Instant::now() + w); // reserve the next slot now
+        let now = Instant::now();
+        let next_slot = l.last
+            .map(|last| last + Duration::from_millis(50))
+            .unwrap_or(now);
+        let w = next_slot.saturating_duration_since(now);
+        l.last = Some(next_slot); // reserve a monotonically increasing slot
         l.count += 1;
         w
     };
@@ -326,13 +332,15 @@ pub async fn snmp_probe(ip: Ipv4Addr, community: &str, timeout: Duration) -> Opt
     }
     let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
     let target = SocketAddr::new(std::net::IpAddr::V4(ip), 161);
+    // Connect filters responses to the requested host and makes recv() valid.
+    sock.connect(target).await.ok()?;
     // Two sequential GETs keep the decoder trivial and stay read-only.
-    sock.send_to(&build_get_request(community, SYS_DESCR), target).await.ok()?;
+    sock.send(&build_get_request(community, SYS_DESCR)).await.ok()?
     let mut buf = [0u8; 4096];
     let resp = tokio::time::timeout(timeout, sock.recv(&mut buf)).await.ok()?.ok()?;
     let first = parse_get_response(&buf[..resp]).into_iter().next();
 
-    sock.send_to(&build_get_request(community, SYS_NAME), target).await.ok()?;
+    sock.send(&build_get_request(community, SYS_NAME)).await.ok()?
     let resp2 = tokio::time::timeout(timeout, sock.recv(&mut buf)).await.ok()?.ok()?;
     let second = parse_get_response(&buf[..resp2]).into_iter().next();
 
@@ -417,6 +425,8 @@ mod tests {
         let req = build_get_request("public", oid);
         // Sanity: request is a well-formed ASN.1 envelope starting 0x30.
         assert_eq!(req[0], 0x30);
+        assert!(req.windows(2).any(|window| window == [0x05, 0x00]),
+            "SNMP GetRequest VarBind must include an ASN.1 NULL value");
 
         // Build a synthetic GetResponse containing one varbind with an
         // OctetString value, then parse it back (fixture-driven, issue #12).
