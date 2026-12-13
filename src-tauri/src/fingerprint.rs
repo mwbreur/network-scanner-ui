@@ -335,12 +335,12 @@ pub async fn snmp_probe(ip: Ipv4Addr, community: &str, timeout: Duration) -> Opt
     // Connect filters responses to the requested host and makes recv() valid.
     sock.connect(target).await.ok()?;
     // Two sequential GETs keep the decoder trivial and stay read-only.
-    sock.send(&build_get_request(community, SYS_DESCR)).await.ok()?
+    sock.send(&build_get_request(community, SYS_DESCR)).await.ok()?;
     let mut buf = [0u8; 4096];
     let resp = tokio::time::timeout(timeout, sock.recv(&mut buf)).await.ok()?.ok()?;
     let first = parse_get_response(&buf[..resp]).into_iter().next();
 
-    sock.send(&build_get_request(community, SYS_NAME)).await.ok()?
+    sock.send(&build_get_request(community, SYS_NAME)).await.ok()?;
     let resp2 = tokio::time::timeout(timeout, sock.recv(&mut buf)).await.ok()?.ok()?;
     let second = parse_get_response(&buf[..resp2]).into_iter().next();
 
