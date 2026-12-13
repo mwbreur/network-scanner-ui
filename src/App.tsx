@@ -9,17 +9,7 @@ import { exportHosts } from "@/lib/export";
 import { ScanSettings } from "@/components/ScanSettings";
 import { HistoryPanel } from "@/components/HistoryPanel";
 import { AlertsPanel } from "@/components/AlertsPanel";
-import {
-  evaluateScan,
-  acknowledgeAlerts,
-  pruneAlertState,
-  loadAlertRules,
-  saveAlertRules,
-  loadAlertState,
-  saveAlertState,
-  type AlertRules,
-  type AlertState,
-} from "@/lib/alerts";
+import { useAlerts } from "@/hooks/useAlerts";
 import { Header } from "@/components/Header";
 import { HostList } from "@/components/HostList";
 import { HostDetail } from "@/components/HostDetail";
@@ -80,14 +70,8 @@ function App() {
   const [pendingProfile, setPendingProfile] = useState<{ profile: ScanProfile; summary: import("@/lib/profiles").PreflightSummary | null; error: string | null } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyVersion, setHistoryVersion] = useState(0);
-  // Monitoring alerts (issue #11): rules + timeline, persisted across sessions.
-  const [alertsOpen, setAlertsOpen] = useState(false);
-  const [alertRules, setAlertRules] = useState<AlertRules>(() => loadAlertRules());
-  const [alertState, setAlertState] = useState<AlertState>(() => loadAlertState());
-  const alertRulesRef = useRef(alertRules);
-  alertRulesRef.current = alertRules;
-  const alertStateRef = useRef(alertState);
-  alertStateRef.current = alertState;
+  // Monitoring alerts (issue #11): rules + timeline live in a dedicated hook.
+  const alerts = useAlerts();
   // Summary of the last completed scan, shown as a transient toast.
   const [scanSummary, setScanSummary] = useState<{ added: number; modified: number; unchanged: number; removed: number } | null>(null);
 
@@ -227,14 +211,7 @@ function App() {
 
       // Monitoring alerts (issue #11): compare against the trusted baseline.
       // Cancelled scans only produce new-device alerts and never touch misses.
-      const evaluated = evaluateScan(
-        alertStateRef.current, baseline, result.hosts,
-        { cancelled }, alertRulesRef.current,
-      );
-      const pruned = pruneAlertState(evaluated.state);
-      setAlertState(pruned);
-      saveAlertState(pruned);
-      notifyNewAlerts(evaluated.newAlerts);
+      alerts.evaluate(baseline, result.hosts, cancelled);
 
       setState(prev => ({
         ...prev,
@@ -271,37 +248,6 @@ function App() {
     localStorage.setItem("nsr-scan-options", JSON.stringify(options));
     void startScan();
   }, [startScan]);
-
-  const updateAlertRules = useCallback((rules: AlertRules) => {
-    setAlertRules(rules);
-    saveAlertRules(rules);
-  }, []);
-
-  const acknowledgeAlert = useCallback((id?: string) => {
-    setAlertState(prev => {
-      const next = acknowledgeAlerts(prev, id);
-      saveAlertState(next);
-      return next;
-    });
-  }, []);
-
-  const clearAlerts = useCallback(() => {
-    // Keep miss counts + cooldown memory; only empty the visible timeline.
-    setAlertState(prev => {
-      const next: AlertState = { ...prev, events: [] };
-      saveAlertState(next);
-      return next;
-    });
-  }, []);
-
-  // Fire opt-in desktop notifications for freshly generated alerts (issue #11).
-  const notifyNewAlerts = useCallback((events: import("@/lib/alerts").AlertEvent[]) => {
-    if (!alertRulesRef.current.notifications) return;
-    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-    for (const ev of events) {
-      try { new Notification(`Network scan: ${ev.kind.replace("-", " ")}`, { body: ev.message, tag: ev.id }); } catch { /* optional */ }
-    }
-  }, []);
 
   // Auto-dismiss the scan-summary toast after a few seconds.
   useEffect(() => {
@@ -418,8 +364,8 @@ function App() {
         scannedHosts={scannedHosts}
         monitorInterval={monitorInterval}
         onOpenHistory={() => setHistoryOpen(true)}
-        onOpenAlerts={() => setAlertsOpen(true)}
-        unackedAlerts={alertState.events.filter(e => !e.acked).length}
+        onOpenAlerts={() => alerts.setAlertsOpen(true)}
+        unackedAlerts={alerts.unackedCount}
       />
       
       <div className="flex-1 flex overflow-hidden">
@@ -535,13 +481,13 @@ function App() {
       />
 
       <AlertsPanel
-        open={alertsOpen}
-        state={alertState}
-        rules={alertRules}
-        onClose={() => setAlertsOpen(false)}
-        onRulesChange={updateAlertRules}
-        onAcknowledge={acknowledgeAlert}
-        onClear={clearAlerts}
+        open={alerts.alertsOpen}
+        state={alerts.alertState}
+        rules={alerts.alertRules}
+        onClose={() => alerts.setAlertsOpen(false)}
+        onRulesChange={alerts.updateRules}
+        onAcknowledge={alerts.acknowledge}
+        onClear={alerts.clear}
       />
 
       <ProfilePanel

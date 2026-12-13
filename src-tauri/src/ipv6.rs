@@ -42,7 +42,7 @@ pub fn parse_prefix(raw: &str) -> Result<(Ipv6Addr, u8), String> {
         .trim()
         .parse()
         .map_err(|_| format!("'{}' is not a number after '/'", len_part.trim()))?;
-    if len < 1 || len > 128 {
+    if !(1..=128).contains(&len) {
         return Err(format!("Prefix length {len} out of range (1..=128)"));
     }
     // Mask off host bits so "fd00::1/64" normalizes to "fd00::/64".
@@ -155,7 +155,7 @@ fn discover_linux() -> Vec<DiscoveredPrefix> {
     for entry in ifaces.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let Ok(addrs) = std::fs::read_to_string(format!("/sys/class/net/{name}/addr_info"))
-            .or_else(|_| std::fs::read_to_string(format!("/proc/net/if_inet6")))
+            .or_else(|_| std::fs::read_to_string("/proc/net/if_inet6"))
         else {
             continue;
         };
@@ -426,5 +426,5 @@ async fn reverse_lookup(addr: Ipv6Addr) -> Option<String> {
     .ok()?;
     // Prefer a real PTR record; otherwise fall back to the arpa name itself so
     // the UI always shows some reverse-DNS evidence for v6 hosts.
-    Some(resolved.1.unwrap_or_else(|| resolved.0))
+    Some(resolved.1.unwrap_or(resolved.0))
 }
