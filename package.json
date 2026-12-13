@@ -8,7 +8,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "test": "tsc -p tsconfig.test.json && node -e \"require('fs').writeFileSync('.test-build/package.json','{\\\"type\\\":\\\"commonjs\\\"}')\" && node --test .test-build/lib/__tests__/"
+    "test": "tsc -p tsconfig.test.json && node scripts/run-tests.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
