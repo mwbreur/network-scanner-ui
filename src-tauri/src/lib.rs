@@ -586,7 +586,7 @@ fn save_snapshot(app: AppHandle, snapshot_json: String) -> Result<snapshots::Sna
     }
     let dir = snapshots::snapshots_dir(&app);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(format!("{}.json", snapshot.id));
+    let path = snapshots::snapshot_path(&dir, &snapshot.id)?;
     std::fs::write(&path, serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     let summary = snapshot.summary();
@@ -596,7 +596,9 @@ fn save_snapshot(app: AppHandle, snapshot_json: String) -> Result<snapshots::Sna
     let (kept, dropped) = snapshots::apply_retention(all, load_retention(&app));
     let _ = kept;
     for id in dropped {
-        let _ = std::fs::remove_file(dir.join(format!("{id}.json")));
+        if let Ok(path) = snapshots::snapshot_path(&dir, &id) {
+            let _ = std::fs::remove_file(path);
+        }
     }
     Ok(summary)
 }
@@ -608,6 +610,8 @@ fn list_snapshot_files(dir: &Path) -> Result<Vec<snapshots::SnapshotSummary>, St
         Err(_) => return Ok(out),
     };
     for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else { continue; };
+        if !file_type.is_file() { continue; } // do not follow snapshot symlinks
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
@@ -635,7 +639,7 @@ fn list_snapshots(app: AppHandle) -> Result<Vec<snapshots::SnapshotSummary>, Str
 /// Load one full snapshot (host map included) for historical comparison.
 #[tauri::command]
 fn load_snapshot(app: AppHandle, id: String) -> Result<snapshots::Snapshot, String> {
-    let path = snapshots::snapshots_dir(&app).join(format!("{id}.json"));
+    let path = snapshots::snapshot_path(&snapshots::snapshots_dir(&app), &id)?;
     let raw = std::fs::read_to_string(&path).map_err(|e| format!("Snapshot '{id}' not found: {e}"))?;
     serde_json::from_str(&raw).map_err(|e| format!("Corrupt snapshot '{id}': {e}"))
 }
@@ -653,6 +657,8 @@ fn snapshot_device_timelines(app: AppHandle) -> Result<Vec<snapshots::DeviceTime
     let mut full: Vec<snapshots::Snapshot> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else { continue; };
+            if !file_type.is_file() { continue; } // do not follow snapshot symlinks
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
