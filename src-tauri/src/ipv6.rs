@@ -355,6 +355,14 @@ mod tests {
         assert_eq!(cols[5], "eth0");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn link_local_socket_carries_linux_interface_index() {
+        let addr: Ipv6Addr = "fe80::1".parse().unwrap();
+        let socket = probe_addr(addr, 443, Some("lo")).unwrap();
+        assert_eq!(socket.as_socket_ipv6().unwrap().scope_id(), 1);
+    }
+
     #[test]
     fn probe_addr_is_family_v6() {
         let a = probe_addr("2001:db8::1".parse().unwrap(), 443, None).unwrap();
@@ -397,7 +405,7 @@ pub async fn scan_prefix(
         match probe_host(addr, ports, timeout_ms, iface).await {
             Some(mut info) => {
                 info.hostname = reverse_lookup(addr).await;
-                found.push((format_with_scope(addr, iface.as_deref()), info));
+                found.push((format_with_scope(addr, iface), info));
             }
             None => {}
         }
