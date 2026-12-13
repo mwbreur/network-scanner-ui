@@ -62,6 +62,19 @@ pub const DEFAULT_RETENTION: usize = 20;
 pub const MAX_RETENTION: usize = 200;
 pub const MIN_RETENTION: usize = 1;
 
+/// Validate snapshot identifiers before they are ever used as path components.
+/// Current IDs are generated as "scan-<timestamp>-<random>", but the backend
+/// must not trust renderer-provided JSON or IPC arguments.
+pub fn snapshot_path(dir: &std::path::Path, id: &str) -> Result<PathBuf, String> {
+    let valid = !id.is_empty()
+        && id.len() <= 80
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !valid {
+        return Err("Invalid snapshot ID".to_string());
+    }
+    Ok(dir.join(format!("{id}.json")))
+}
+
 /// Where snapshots live: <app-data>/snapshots/<id>.json.
 pub fn snapshots_dir(app: &tauri::AppHandle) -> PathBuf {
     let base = app
@@ -158,6 +171,19 @@ mod tests {
             host_count: hosts.len(),
             hosts,
         }
+    }
+
+    #[test]
+    fn snapshot_paths_reject_traversal_and_accept_generated_ids() {
+        let dir = std::path::Path::new("/tmp/snapshots");
+        assert_eq!(
+            snapshot_path(dir, "scan-1760000000000-a1b2c3").unwrap(),
+            dir.join("scan-1760000000000-a1b2c3.json")
+        );
+        for bad in ["", "../outside", "a/b", r"a\\b", ".", "..", "/tmp/file", "a.b"] {
+            assert!(snapshot_path(dir, bad).is_err(), "accepted unsafe ID: {bad}");
+        }
+        assert!(snapshot_path(dir, &"a".repeat(81)).is_err());
     }
 
     #[test]
