@@ -418,14 +418,21 @@ fn interface_for_linklocal(network: &Ipv6Addr, requested_interface: Option<&str>
     #[cfg(target_os = "linux")]
     {
         let wanted = u128::from(*network);
+        let mut matched: Option<String> = None;
         for prefix in discover_linux() {
             if prefix.scope != "link-local" { continue; }
             if requested_interface.is_some_and(|requested| prefix.interface.as_deref() != Some(requested)) { continue; }
             let Ok((candidate, len)) = parse_prefix(&prefix.prefix) else { continue; };
             if mask_addr(wanted, len) == u128::from(candidate) {
-                return prefix.interface;
+                if requested_interface.is_none() && matched.is_some() {
+                    // A manually entered link-local prefix may exist on more
+                    // than one NIC; never guess which link the user intended.
+                    return None;
+                }
+                matched = prefix.interface;
             }
         }
+        return matched;
     }
     None
 }
