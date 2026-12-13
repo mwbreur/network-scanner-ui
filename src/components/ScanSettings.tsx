@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Ipv6Settings } from "@/components/Ipv6Settings";
+import type { SelectedIpv6Prefix } from "@/lib/backend";
 import { cn } from "@/lib/utils";
 
 export const DEFAULT_PORTS = [22, 80, 443, 445, 3389, 8080];
@@ -12,9 +13,9 @@ interface ScanSettingsProps {
   initialPorts: number[] | null; // null = defaults
   initialSubnet: string | null; // null = auto-detect local /24
   initialMonitorInterval: number; // seconds between scans, 0 = off
-  initialIpv6Prefixes: string[]; // explicit v6 prefixes to sweep after the IPv4 scan
+  initialIpv6Prefixes: SelectedIpv6Prefix[]; // explicit v6 prefixes and optional interface scope
   onClose: () => void;
-  onSave: (ports: number[] | null, subnet: string | null, monitorInterval: number, ipv6Prefixes: string[]) => void;
+  onSave: (ports: number[] | null, subnet: string | null, monitorInterval: number, ipv6Prefixes: SelectedIpv6Prefix[]) => void;
 }
 
 function parsePorts(input: string): { ports: number[] | null } | { error: string } {
@@ -38,7 +39,7 @@ export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitor
   const [portsText, setPortsText] = useState("");
   const [subnetText, setSubnetText] = useState("");
   const [monitorInterval, setMonitorInterval] = useState(0);
-  const [ipv6Prefixes, setIpv6Prefixes] = useState<string[]>([]);
+  const [ipv6Prefixes, setIpv6Prefixes] = useState<SelectedIpv6Prefix[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
