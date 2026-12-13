@@ -703,9 +703,10 @@ fn discover_ipv6_prefixes() -> Vec<ipv6::DiscoveredPrefix> {
 async fn scan_ipv6_prefix(
     prefix: String,
     ports: Option<Vec<u16>>,
+    interface_name: Option<String>,
 ) -> Result<Vec<(String, HostInfo)>, String> {
     let ports = validate_ports(ports)?;
-    ipv6::scan_prefix(&prefix, &ports, 150).await
+    ipv6::scan_prefix(&prefix, &ports, 150, interface_name.as_deref()).await
 }
 
 #[tauri::command]
