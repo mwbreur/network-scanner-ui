@@ -150,6 +150,19 @@ fn validate_ports(ports: Option<Vec<u16>>) -> Result<Vec<u16>, String> {
     Ok(unique.into_iter().collect())
 }
 
+/// Validate scan controls supplied by a profile or the frontend.
+fn validate_scan_limits(timeout_ms: Option<u64>, concurrency: Option<usize>) -> Result<(u64, usize), String> {
+    let timeout = timeout_ms.unwrap_or(150);
+    if !(50..=10_000).contains(&timeout) {
+        return Err("Scan timeout must be 50-10000 ms".to_string());
+    }
+    let parallel = concurrency.unwrap_or(MAX_CONCURRENT_HOSTS);
+    if parallel == 0 || parallel > profiles::MAX_CONCURRENCY {
+        return Err(format!("Scan concurrency must be 1-{}", profiles::MAX_CONCURRENCY));
+    }
+    Ok((timeout, parallel))
+}
+
 /// Parse a subnet base like "192.168.1", "192.168.1.0" or "192.168.1.0/24" into its
 /// first three octets. None falls back to the local adapter's /24.
 fn parse_subnet_prefix(subnet: Option<&str>, local: Ipv4Addr) -> Result<[u8; 3], String> {
@@ -200,7 +213,7 @@ fn parse_banner_details(port: u16, raw_str: &str) -> String {
     }
 }
 
-async fn scan_host(ip: Ipv4Addr, ports: &[u16]) -> Option<(String, HostInfo)> {
+async fn scan_host(ip: Ipv4Addr, ports: &[u16], timeout_ms: u64) -> Option<(String, HostInfo)> {
     let mut open_ports = vec![];
     let mut services = HashMap::new();
     let mut min_latency_ms: Option<u64> = None;
@@ -209,7 +222,7 @@ async fn scan_host(ip: Ipv4Addr, ports: &[u16]) -> Option<(String, HostInfo)> {
         let addr = SocketAddr::new(IpAddr::V4(ip), port);
 
         let connect_started = Instant::now();
-        if let Ok(Ok(mut stream)) = tokio::time::timeout(Duration::from_millis(150), TcpStream::connect(&addr)).await {
+        if let Ok(Ok(mut stream)) = tokio::time::timeout(Duration::from_millis(timeout_ms), TcpStream::connect(&addr)).await {
             open_ports.push(port);
             let latency = connect_started.elapsed().as_millis() as u64;
             min_latency_ms = Some(min_latency_ms.map_or(latency, |m| m.min(latency)));
@@ -222,7 +235,7 @@ async fn scan_host(ip: Ipv4Addr, ports: &[u16]) -> Option<(String, HostInfo)> {
             }
 
             let mut banner_buffer = [0u8; 128];
-            if let Ok(Ok(bytes_read)) = tokio::time::timeout(Duration::from_millis(250), stream.read(&mut banner_buffer)).await {
+            if let Ok(Ok(bytes_read)) = tokio::time::timeout(Duration::from_millis(timeout_ms), stream.read(&mut banner_buffer)).await {
                 if bytes_read > 0 {
                     let raw_banner = String::from_utf8_lossy(&banner_buffer[..bytes_read]);
                     let clean_banner = parse_banner_details(port, &raw_banner);
@@ -278,10 +291,13 @@ async fn start_scan(
     ports: Option<Vec<u16>>,
     subnet: Option<String>,
     targets: Option<Vec<String>>,
+    timeout_ms: Option<u64>,
+    concurrency: Option<usize>,
 ) -> Result<ScanResult, String> {
     // Validate user input before touching shared state so a bad request can never
     // leave the scanner stuck in the busy state.
     let ports = validate_ports(ports)?;
+    let (timeout_ms, concurrency) = validate_scan_limits(timeout_ms, concurrency)?;
 
     // Resolve the wall-clock timestamp before marking the scan active. If the system clock
     // predates the Unix epoch, return without leaving the scanner stuck in the busy state.
@@ -353,7 +369,7 @@ async fn start_scan(
         .unwrap_or_else(|| "(empty)".to_string());
     let target_set: std::collections::HashSet<Ipv4Addr> = target_hosts.iter().copied().collect();
     let mut tasks = tokio::task::JoinSet::new();
-    let host_limit = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_HOSTS));
+    let host_limit = Arc::new(tokio::sync::Semaphore::new(concurrency));
     for target_ip in target_hosts {
         // Never probe our own adapter address.
         if target_ip == local_ip {
@@ -368,7 +384,7 @@ async fn start_scan(
                 .acquire_owned()
                 .await
                 .expect("host scan semaphore remains open");
-            let result = scan_host(target_ip, &ports).await;
+            let result = scan_host(target_ip, &ports, timeout_ms).await;
             (target_ip.to_string(), result)
         });
     }
@@ -771,6 +787,16 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_limits_apply_defaults_and_reject_out_of_range_values() {
+        assert_eq!(validate_scan_limits(None, None).unwrap(), (150, MAX_CONCURRENT_HOSTS));
+        assert_eq!(validate_scan_limits(Some(300), Some(12)).unwrap(), (300, 12));
+        assert!(validate_scan_limits(Some(49), Some(12)).is_err());
+        assert!(validate_scan_limits(Some(10_001), Some(12)).is_err());
+        assert!(validate_scan_limits(Some(300), Some(0)).is_err());
+        assert!(validate_scan_limits(Some(300), Some(profiles::MAX_CONCURRENCY + 1)).is_err());
+    }
 
     #[test]
     fn state_migration_adopts_legacy_file() {

@@ -57,6 +57,10 @@ export interface ScanOptions {
   subnet?: string;
   /** Profile-style CIDR targets; take precedence over `subnet` in the backend. */
   targets?: string[];
+  /** Profile scan timeout in milliseconds (backend enforces 50–10000). */
+  timeoutMs?: number;
+  /** Maximum concurrent host probes (backend enforces 1–64). */
+  concurrency?: number;
   /** Explicit IPv6 prefixes to sweep after the IPv4 scan (issue #14). */
   ipv6Prefixes?: string[];
 }
@@ -217,6 +221,8 @@ export async function startScan(
         ports: options?.ports ?? null,
         subnet: options?.subnet ?? null,
         targets: options?.targets ?? null,
+        timeoutMs: options?.timeoutMs ?? null,
+        concurrency: options?.concurrency ?? null,
       });
     } finally {
       unlisten();

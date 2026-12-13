@@ -242,7 +242,7 @@ function App() {
   const launchProfileScan = useCallback((profile: ScanProfile) => {
     setPendingProfile(null);
     // Profile scans keep any user-selected IPv6 prefixes (issue #14).
-    const options: ScanOptions = { ports: profile.ports, targets: profile.targets, ipv6Prefixes: scanOptionsRef.current.ipv6Prefixes };
+    const options: ScanOptions = { ports: profile.ports, targets: profile.targets, timeoutMs: profile.timeoutMs ?? undefined, concurrency: profile.concurrency ?? undefined, ipv6Prefixes: scanOptionsRef.current.ipv6Prefixes };
     scanOptionsRef.current = options;
     setScanOptions(options);
     localStorage.setItem("nsr-scan-options", JSON.stringify(options));
