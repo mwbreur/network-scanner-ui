@@ -7,7 +7,7 @@
 //   addresses; broader prefixes need an explicit /128 target list instead.
 // - Link-local addresses keep their %scope (interface) when formatted.
 
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 /// Hard cap on hosts enumerated from one prefix (guardrail against /64 sweeps).
@@ -185,8 +185,9 @@ fn discover_linux() -> Vec<DiscoveredPrefix> {
         if addr.is_loopback() || addr.is_unspecified() || addr.is_multicast() {
             continue;
         }
-        let Ok(len) = cols[2].parse::<u8>() else { continue; };
-        if len > 128 { continue; }
+        // /proc/net/if_inet6 stores the prefix length as hexadecimal.
+        let Ok(len) = u8::from_str_radix(cols[2], 16) else { continue; };
+        if !(1..=128).contains(&len) { continue; }
         let iface = cols[5].to_string();
         let network = Ipv6Addr::from(mask_addr(u128::from(addr), len));
         let key = (format!("{network}/{len}"), iface.clone());
@@ -340,6 +341,18 @@ mod tests {
         assert_eq!(format_with_scope(ll, None), "fe80::1");
         let global: Ipv6Addr = "2001:db8::1".parse().unwrap();
         assert_eq!(format_with_scope(global, Some("eth0")), "2001:db8::1", "scope only applies to link-local");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_proc_interface_rows_use_hex_prefix_and_real_interface() {
+        let row = "fe800000000000000000000000000001 02 40 20 80 eth0";
+        let cols: Vec<&str> = row.split_whitespace().collect();
+        let addr = from_str_hex32(cols[0]).unwrap();
+        let len = u8::from_str_radix(cols[2], 16).unwrap();
+        assert_eq!(len, 64);
+        assert_eq!(Ipv6Addr::from(mask_addr(u128::from(addr), len)).to_string(), "fe80::");
+        assert_eq!(cols[5], "eth0");
     }
 
     #[test]
