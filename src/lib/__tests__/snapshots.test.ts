@@ -5,6 +5,9 @@ import {
   diffAgainstBaseline,
   computeNextRun,
   isDueNow,
+  planScheduleTick,
+  slotKeyOf,
+  type ScheduleRunLedger,
   type Schedule,
   type Snapshot,
 } from "../snapshots";
@@ -110,4 +113,79 @@ test("weekly isDueNow respects the weekday", () => {
   assert.ok(isDueNow(sched, rightDay));
   const wrongDay = new Date(2026, 11, 15, 3, 0, 30).getTime(); // Tuesday
   assert.ok(!isDueNow(sched, wrongDay));
+});
+
+test("slotKeyOf identifies the due slot and is null when not due", () => {
+  const sched: Schedule = { id: "x", name: "d", frequency: "daily", time: "03:00", paused: false };
+  const slot = new Date(2026, 11, 12, 3, 0).getTime(); // Dec 12 2026 03:00 local
+  assert.equal(slotKeyOf(sched, slot + 10_000), "2026-12-12|03:00");
+  assert.equal(slotKeyOf(sched, slot + 90_000), null); // outside the 60s window
+});
+
+test("due schedule starts immediately when the scanner is free", () => {
+  const sched: Schedule = { id: "x", name: "d", frequency: "daily", time: "03:00", paused: false };
+  const slot = new Date(2026, 11, 12, 3, 0).getTime();
+  const ledger: ScheduleRunLedger = { done: {}, queued: {} };
+  const plan = planScheduleTick([sched], slot + 10_000, ledger, false);
+  assert.equal(plan.start, "x");
+  assert.deepEqual(plan.queued, []);
+  assert.deepEqual(plan.dropped, []);
+  assert.equal(ledger.done["x"], "2026-12-12|03:00");
+});
+
+test("due schedule is queued while busy, then starts when free", () => {
+  const sched: Schedule = { id: "x", name: "d", frequency: "daily", time: "03:00", paused: false };
+  const slot = new Date(2026, 11, 12, 3, 0).getTime();
+  const ledger: ScheduleRunLedger = { done: {}, queued: {} };
+  const busy = planScheduleTick([sched], slot + 10_000, ledger, true);
+  assert.equal(busy.start, null);
+  assert.deepEqual(busy.queued, ["x"]);
+  assert.deepEqual(busy.dropped, []);
+  const free = planScheduleTick([sched], slot + 10_000, ledger, false);
+  assert.equal(free.start, "x");
+  assert.deepEqual(free.queued, []);
+  assert.equal(ledger.done["x"], "2026-12-12|03:00");
+});
+
+test("a schedule that already ran this slot is not started again", () => {
+  const sched: Schedule = { id: "x", name: "d", frequency: "daily", time: "03:00", paused: false };
+  const slot = new Date(2026, 11, 12, 3, 0).getTime();
+  const ledger: ScheduleRunLedger = { done: { x: "2026-12-12|03:00" }, queued: {} };
+  const plan = planScheduleTick([sched], slot + 10_000, ledger, false);
+  assert.equal(plan.start, null);
+  assert.deepEqual(plan.queued, []);
+  assert.deepEqual(plan.dropped, []);
+});
+
+test("queued schedule whose window expires is dropped and reported", () => {
+  const sched: Schedule = { id: "x", name: "d", frequency: "daily", time: "03:00", paused: false };
+  const slot = new Date(2026, 11, 12, 3, 0).getTime();
+  const ledger: ScheduleRunLedger = { done: {}, queued: {} };
+  planScheduleTick([sched], slot + 10_000, ledger, true); // queue it while busy
+  const later = planScheduleTick([sched], slot + 90_000, ledger, true); // window expired
+  assert.deepEqual(later.dropped, ["x"]);
+  assert.deepEqual(later.queued, []);
+  assert.equal(later.start, null);
+});
+
+test("paused queued schedule is unqueued silently (never dropped)", () => {
+  const sched: Schedule = { id: "x", name: "d", frequency: "daily", time: "03:00", paused: false };
+  const slot = new Date(2026, 11, 12, 3, 0).getTime();
+  const ledger: ScheduleRunLedger = { done: {}, queued: {} };
+  planScheduleTick([sched], slot + 10_000, ledger, true); // queue it while busy
+  sched.paused = true; // user pauses it while it waits
+  const after = planScheduleTick([sched], slot + 10_000, ledger, true);
+  assert.deepEqual(after.dropped, []); // silent: pausing is user intent
+  assert.deepEqual(after.queued, []);
+});
+
+test("only one scan starts per tick even when several are due", () => {
+  const a: Schedule = { id: "a", name: "a", frequency: "daily", time: "03:00", paused: false };
+  const b: Schedule = { id: "b", name: "b", frequency: "daily", time: "03:00", paused: false };
+  const slot = new Date(2026, 11, 12, 3, 0).getTime();
+  const ledger: ScheduleRunLedger = { done: {}, queued: {} };
+  const plan = planScheduleTick([a, b], slot + 10_000, ledger, false);
+  assert.equal(plan.start, "a"); // scans are serialized: at most one starts
+  assert.deepEqual(plan.queued, ["b"]);
+  assert.deepEqual(plan.dropped, []);
 });

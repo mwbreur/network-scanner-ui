@@ -4,12 +4,12 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { toWire, validateProfile, type PreflightSummary, type ScanProfile } from "@/lib/profiles";
 import { listen as tauriListen } from "@tauri-apps/api/event";
+import { resolveDemoTargets, DEMO_LOCAL_LAST_OCTET } from "@/lib/demo-targets";
 import type { HostInfo, ScanProgress, ScanResult } from "@/types";
 
 export const isTauri = "__TAURI_INTERNALS__" in window;
 
 const DEMO_KEY = "nsr-demo-state";
-const DEMO_LOCAL_LAST_OCTET = 50;
 
 // A plausible little home network. Banners mimic what the Rust scanner's
 // parse_banner_details would produce for these ports (22/80/443/445/3389/8080).
@@ -109,12 +109,12 @@ function demoMac(lastOctet: number, oui?: string): string {
 // Synthetic TLS cert details for hosts that serve HTTPS, so the demo shows the
 // same panel as the desktop app. Deterministic per host: expiry is derived from
 // the last octet so it stays stable between renders.
-function demoTls(lastOctet: number): import("@/types").TlsInfo {
+function demoTls(prefix: string, lastOctet: number): import("@/types").TlsInfo {
   const days = (lastOctet * 37) % 400 - 20; // some expiring soon, some fresh
   const now = Math.floor(Date.now() / 1000);
   const notAfter = now + days * 86400;
   return {
-    subject: `CN=192.168.1.${lastOctet}`,
+    subject: `CN=${prefix}.${lastOctet}`,
     not_before: now - 200 * 86400,
     not_after: notAfter,
     days_remaining: Math.floor((notAfter - now) / 86400),
@@ -130,66 +130,63 @@ async function mockScan(
   options?: ScanOptions
 ): Promise<ScanResult> {
   stopRequested = false;
-  // Demo devices are synthetic, but honour the selected /24 so the UI never
-  // implies that results came from a different subnet than the one requested.
-  const rawSubnet = options?.subnet?.trim() || "192.168.1.0/24";
-  const [base, mask = "24"] = rawSubnet.split("/");
-  const octets = base.split(".");
-  if (mask !== "24" || (octets.length !== 3 && octets.length !== 4) ||
-      octets.slice(0, 3).some((part) => !/^\d+$/.test(part) || Number(part) > 255) ||
-      (octets.length === 4 && octets[3] !== "0")) {
-    throw new Error("Demo mode supports /24 subnets such as 192.168.1.0/24");
-  }
-  const prefix = octets.slice(0, 3).join(".");
-  const localIp = `${prefix}.${DEMO_LOCAL_LAST_OCTET}`;
+  // Demo devices are synthetic, but honour the requested scope so the UI never
+  // implies results came from a different subnet than the one asked for.
+  // Profile CIDR targets behave the same here as on the desktop backend (#44).
+  const { prefixes, localIp, subnetLabel } = resolveDemoTargets(options?.subnet, options?.targets);
   const portFilter = options?.ports && options.ports.length > 0 ? new Set(options.ports) : null;
   const startTime = Date.now();
   const hosts: Record<string, HostInfo> = {};
-  const total = 253;
+  const total = prefixes.length * 253;
   let current = 0;
 
-  for (let i = 1; i <= 254 && !stopRequested; i++) {
-    if (i === DEMO_LOCAL_LAST_OCTET) continue;
-    await sleep(15 + Math.random() * 55);
-    current++;
-    const ip = `${prefix}.${i}`;
-    const device = MOCK_DEVICES.find((d) => Number(d.ip.split(".")[3]) === i);
-    if (device) {
-      const ports = portFilter
-        ? device.ports.filter(([port]) => portFilter.has(port))
-        : device.ports;
-      if (ports.length > 0) {
-        const hasHttps = ports.some(([port]) => port === 443 || port === 8443);
-        const mac = demoMac(i, device.oui);
-        hosts[ip] = {
-          open_ports: ports.map(([port]) => port),
-          services: Object.fromEntries(ports.map(([port, banner]) => [String(port), banner])),
-          hostname: device ? DEMO_HOSTNAMES[device.ip] ?? null : null,
-          mac,
-          vendor: device.oui ? OUI_VENDORS[device.oui] ?? null : null,
-          latency_ms: (i * 7) % 18 + 1, // deterministic per host, plausible LAN range
-          tls: hasHttps ? demoTls(i) : null,
-        };
+  for (const prefix of prefixes) {
+    for (let i = 1; i <= 254 && !stopRequested; i++) {
+      if (i === DEMO_LOCAL_LAST_OCTET) continue;
+      await sleep(15 + Math.random() * 55);
+      current++;
+      const ip = `${prefix}.${i}`;
+      const device = MOCK_DEVICES.find((d) => Number(d.ip.split(".")[3]) === i);
+      if (device) {
+        const ports = portFilter
+          ? device.ports.filter(([port]) => portFilter.has(port))
+          : device.ports;
+        if (ports.length > 0) {
+          const hasHttps = ports.some(([port]) => port === 443 || port === 8443);
+          const mac = demoMac(i, device.oui);
+          hosts[ip] = {
+            open_ports: ports.map(([port]) => port),
+            services: Object.fromEntries(ports.map(([port, banner]) => [String(port), banner])),
+            hostname: device ? DEMO_HOSTNAMES[device.ip] ?? null : null,
+            mac,
+            vendor: device.oui ? OUI_VENDORS[device.oui] ?? null : null,
+            latency_ms: (i * 7) % 18 + 1, // deterministic per host, plausible LAN range
+            tls: hasHttps ? demoTls(prefix, i) : null,
+          };
+        }
       }
+      onProgress({ current, total, currentIp: ip, isScanning: !stopRequested, startTime });
     }
-    onProgress({ current, total, currentIp: ip, isScanning: !stopRequested, startTime });
   }
 
-  // ARP-only devices (no open ports) — same as the desktop backend's layer-2 discovery.
-  for (const device of MOCK_ARP_DEVICES) {
-    const lastOctet = parseInt(device.ip.split(".")[3], 10);
-    const ip = `${prefix}.${lastOctet}`;
-    if (lastOctet === DEMO_LOCAL_LAST_OCTET || hosts[ip]) continue;
-    const mac = demoMac(lastOctet, device.oui);
-    hosts[ip] = {
-      open_ports: [],
-      services: {},
-      hostname: DEMO_HOSTNAMES[device.ip] ?? null,
-      mac,
-      vendor: device.oui ? OUI_VENDORS[device.oui] ?? null : null,
-      latency_ms: null,
-      tls: null,
-    };
+  // ARP-only devices (no open ports) — same as the desktop backend's layer-2
+  // discovery, injected per scanned prefix.
+  for (const prefix of prefixes) {
+    for (const device of MOCK_ARP_DEVICES) {
+      const lastOctet = parseInt(device.ip.split(".")[3], 10);
+      const ip = `${prefix}.${lastOctet}`;
+      if (lastOctet === DEMO_LOCAL_LAST_OCTET || hosts[ip]) continue;
+      const mac = demoMac(lastOctet, device.oui);
+      hosts[ip] = {
+        open_ports: [],
+        services: {},
+        hostname: DEMO_HOSTNAMES[device.ip] ?? null,
+        mac,
+        vendor: device.oui ? OUI_VENDORS[device.oui] ?? null : null,
+        latency_ms: null,
+        tls: null,
+      };
+    }
   }
 
   // Mirror the desktop behaviour: partial results are persisted too.
@@ -199,7 +196,7 @@ async function mockScan(
     hosts,
     scanTime: Date.now() - startTime,
     totalScanned: current,
-    subnet: `${prefix}.0/24`,
+    subnet: subnetLabel,
     localIp,
   };
 }

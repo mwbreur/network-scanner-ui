@@ -81,6 +81,9 @@ function App() {
   const alerts = useAlerts();
   // Summary of the last completed scan, shown as a transient toast.
   const [scanSummary, setScanSummary] = useState<{ added: number; modified: number; unchanged: number; removed: number } | null>(null);
+  // Notice when a scheduled scan was skipped because its window expired while
+  // another scan was still running (issue #40) — deferred runs stay visible.
+  const [scheduleNotice, setScheduleNotice] = useState<string | null>(null);
 
   const [state, setState] = useState<AppState>({
     scanStatus: 'idle',
@@ -264,6 +267,22 @@ function App() {
     return () => clearTimeout(id);
   }, [scanSummary]);
 
+  // Auto-dismiss the schedule-skipped notice after a few seconds.
+  useEffect(() => {
+    if (!scheduleNotice) return;
+    const id = setTimeout(() => setScheduleNotice(null), 6000);
+    return () => clearTimeout(id);
+  }, [scheduleNotice]);
+
+  // Surface scheduled runs skipped while the scanner was busy (issue #40).
+  const handleScheduleSkipped = useCallback((names: string[]) => {
+    console.warn(`Scheduled scans skipped (window passed while scanning): ${names.join(", ")}`);
+    setScheduleNotice(
+      `Scheduled scan${names.length > 1 ? "s" : ""} skipped: ${names.join(", ")} — ` +
+      "the time window passed while another scan was still running."
+    );
+  }, []);
+
   // Auto-scan on an interval when monitoring is enabled. The timer re-arms after
   // every scan completes (scanStatus change), so scans are spaced by the interval.
   const scanStatusRef = useRef(state.scanStatus);
@@ -277,8 +296,8 @@ function App() {
     return () => clearTimeout(id);
   }, [monitorInterval, state.scanStatus, startScan]);
 
-  // Local opt-in scheduled scans (issue #15); logic lives in the hook.
-  useScheduleRunner(state.scanStatus === 'scanning', startScan);
+  // Local opt-in scheduled scans (issue #15/#40); logic lives in the hook.
+  useScheduleRunner(state.scanStatus === 'scanning', startScan, { onSkipped: handleScheduleSkipped });
 
   const stopScan = useCallback(async () => {
     try {
@@ -452,6 +471,30 @@ function App() {
               <span className="font-medium text-muted-foreground">{scanSummary.unchanged}</span> unchanged ·{' '}
               <span className="font-medium text-destructive">−{scanSummary.removed}</span> removed
             </p>
+          </div>
+        </div>
+      )}
+
+      {/* Issue #40: skipped scheduled runs are surfaced, never silent. */}
+      {scheduleNotice && (
+        <div className="fixed bottom-40 left-4 z-50 w-80 max-w-[calc(100vw-2rem)]">
+          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 shadow-lg animate-slide-up dark:bg-amber-500/15">
+            <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
+              <svg className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+              </svg>
+              <span className="text-sm font-medium">Scheduled scan skipped</span>
+              <button
+                onClick={() => setScheduleNotice(null)}
+                aria-label="Dismiss notice"
+                className="ml-auto rounded p-0.5 text-amber-600/70 hover:bg-amber-500/20 hover:text-amber-600 dark:text-amber-400/70 dark:hover:text-amber-300"
+              >
+                <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+            <p className="mt-1.5 text-sm text-foreground">{scheduleNotice}</p>
           </div>
         </div>
       )}

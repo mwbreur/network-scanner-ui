@@ -179,3 +179,75 @@ export function isDueNow(schedule: Schedule, nowMs: number, windowMs = 60_000): 
   const elapsed = nowMs - slot.getTime();
   return elapsed >= 0 && elapsed < windowMs;
 }
+
+// ---- schedule run ledger (issue #40) ----
+
+/** Identifies the slot a schedule occupies at `nowMs` (null when not due). */
+export function slotKeyOf(schedule: Schedule, nowMs: number): string | null {
+  if (!isDueNow(schedule, nowMs)) return null;
+  const m = /^(\d{1,2}):(\d{2})$/.exec(schedule.time ?? "");
+  if (!m) return null;
+  const d = new Date(nowMs);
+  const slot = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Number(m[1]), Number(m[2]));
+  return `${slot.getFullYear()}-${slot.getMonth() + 1}-${slot.getDate()}|${schedule.time}`;
+}
+
+/** What already ran and what is waiting; the hook keeps this across ticks. */
+export interface ScheduleRunLedger {
+  /** scheduleId -> slot key of the run that already started. */
+  done: Record<string, string>;
+  /** scheduleId -> slot key waiting for the scanner to be free. */
+  queued: Record<string, string>;
+}
+
+export interface ScheduleTickPlan {
+  /** Schedule id to start now (at most one — scans are serialized), or null. */
+  start: string | null;
+  /** Ids still waiting for the scanner. */
+  queued: string[];
+  /** Ids whose window expired while queued (surfaced, never silent). */
+  dropped: string[];
+}
+
+/**
+ * Pure tick planner: queue every due schedule that has not run yet, start at
+ * most one when the scanner is free, and report queued schedules whose window
+ * has expired. Paused schedules are unqueued silently (that is user intent);
+ * expired windows are reported so the UI can surface them (issue #40).
+ */
+export function planScheduleTick(
+  schedules: Schedule[],
+  nowMs: number,
+  ledger: ScheduleRunLedger,
+  busy: boolean
+): ScheduleTickPlan {
+  const dropped: string[] = [];
+  for (const s of schedules) {
+    const key = slotKeyOf(s, nowMs);
+    if (key === null) {
+      if (ledger.queued[s.id] !== undefined) {
+        delete ledger.queued[s.id];
+        if (!s.paused) dropped.push(s.id);
+      }
+      continue;
+    }
+    if (ledger.done[s.id] === key) continue;
+    if (ledger.queued[s.id] !== key) ledger.queued[s.id] = key;
+  }
+  let start: string | null = null;
+  if (!busy) {
+    for (const s of schedules) {
+      const key = ledger.queued[s.id];
+      if (key !== undefined) {
+        start = s.id;
+        ledger.done[s.id] = key;
+        delete ledger.queued[s.id];
+        break;
+      }
+    }
+  }
+  const queued = schedules
+    .filter((s) => ledger.queued[s.id] !== undefined)
+    .map((s) => s.id);
+  return { start, queued, dropped };
+}
