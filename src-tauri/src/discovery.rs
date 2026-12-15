@@ -59,54 +59,93 @@ fn reverse_arpa(ip: Ipv4Addr) -> String {
     format!("{}.{}.{}.{}.in-addr.arpa", o[3], o[2], o[1], o[0])
 }
 
-/// First usable DNS resolver: /etc/resolv.conf on Unix/macOS; on Windows, the
-/// "DNS Servers" lines of `ipconfig /all` (the label is localized on some
-/// systems, so any line mentioning DNS with an IPv4 value is considered).
+/// First usable DNS resolver, preserving system order: /etc/resolv.conf on
+/// Unix; on macOS the nameservers reported by `scutil --dns`; on Windows the
+/// "DNS Servers" lines of a real `ipconfig /all` run (the label is localized
+/// on some systems, so any line mentioning DNS with an IPv4 value counts).
+/// No public resolver is ever substituted: reverse lookups of private
+/// addresses must not leak to public DNS (#41).
 fn local_resolver() -> Option<Ipv4Addr> {
     if let Some(ip) = resolver_from_resolv_conf() {
         return Some(ip);
     }
+    #[cfg(target_os = "macos")]
+    {
+        // Read the machine's actual resolver configuration (SystemConfiguration).
+        let output = std::process::Command::new("scutil")
+            .arg("--dns")
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        for entry in crate::dns::resolvers_from_scutil(&output) {
+            // Entries look like "192.168.1.1:53"; keep the first IPv4 one.
+            if let Some((host, _)) = entry.rsplit_once(':') {
+                if let Ok(ip) = host.parse::<Ipv4Addr>() {
+                    return Some(ip);
+                }
+            }
+        }
+    }
     #[cfg(windows)]
     {
-        // Fallback sample only: parse a known ipconfig-shaped block when
-        // /etc/resolv.conf does not exist. The parser is unit-tested
-        // on every platform.
-        const FALLBACK: &str =
-            "Windows IP Configuration\n      DNS Servers . . . : 192.168.1.10\n";
-        return resolver_from_ipconfig(FALLBACK);
+        // Read the machine's actual DNS configuration instead of a sample.
+        let output = std::process::Command::new("ipconfig")
+            .arg("/all")
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        if let Some(first) = resolvers_from_ipconfig(&output).first() {
+            if let Ok(ip) = first.parse::<Ipv4Addr>() {
+                return Some(ip);
+            }
+        }
     }
-    #[cfg(not(windows))]
     None
 }
 
 fn resolver_from_resolv_conf() -> Option<Ipv4Addr> {
     let content = std::fs::read_to_string(RESOLV_CONF).ok()?;
     for line in content.lines() {
-        if let Some(rest) = line.strip_prefix("nameserver") {
-            if let Ok(ip) = rest.trim().parse::<Ipv4Addr>() {
-                return Some(ip);
-            }
+        if let Some(rest) = line.strip_prefix("nameserver")
+            && let Ok(ip) = rest.trim().parse::<Ipv4Addr>()
+        {
+            return Some(ip);
         }
     }
     None
 }
 
+/// Parse real `ipconfig /all` output: every IPv4 value on a line that
+/// mentions a DNS server ("DNS Servers", "DNS-Server", "Serveurs DNS", ...),
+/// in the order the adapters list them. The label is localized on some
+/// systems, so any line containing "DNS" with a colon-separated IPv4 value
+/// is considered. Duplicate servers are dropped, order preserved.
 #[allow(dead_code)] // used on Windows builds; unit-tested everywhere
-/// Pure parser for `ipconfig /all` output: first IPv4 value on a line that
-/// mentions DNS ("DNS Servers", "DNS-Server", "Serveurs DNS", ...).
-fn resolver_from_ipconfig(output: &str) -> Option<Ipv4Addr> {
+pub(crate) fn resolvers_from_ipconfig(output: &str) -> Vec<String> {
+    let mut servers: Vec<String> = Vec::new();
     for line in output.lines() {
         if !line.to_ascii_uppercase().contains("DNS") {
             continue;
         }
         // The value follows the last colon on the line.
         if let Some((_, after)) = line.rsplit_once(':') {
-            if let Ok(ip) = after.trim().parse::<Ipv4Addr>() {
-                return Some(ip);
+            for token in after.split_whitespace() {
+                let token = token.trim_matches(',');
+                if token.parse::<Ipv4Addr>().is_ok() && !servers.iter().any(|s| s == token) {
+                    servers.push(token.to_string());
+                }
             }
         }
     }
-    None
+    servers
+}
+
+/// First IPv4 DNS server from `ipconfig /all` output (pure parser).
+#[allow(dead_code)] // used on Windows builds; unit-tested everywhere
+fn resolver_from_ipconfig(output: &str) -> Option<Ipv4Addr> {
+    resolvers_from_ipconfig(output)
+        .first()
+        .and_then(|ip| ip.parse::<Ipv4Addr>().ok())
 }
 
 /// Append a DNS-encoded name (length-prefixed labels, zero terminator).
@@ -124,7 +163,13 @@ fn encode_dns_name(name: &str, buf: &mut Vec<u8>) {
 /// Decode a DNS name starting at `pos`, following compression pointers.
 /// Returns the decoded name plus the position just past the *original*
 /// occurrence (so callers can keep walking the record stream).
-fn read_dns_name(packet: &[u8], pos: usize) -> Option<(String, usize)> {
+///
+/// When `limit` is Some, inline (non-pointer) label bytes must end at or
+/// before `limit`; this keeps PTR rdata decoding inside its declared
+/// RDLENGTH. Compression pointers may still target anywhere inside the
+/// packet (that is how answer names reference the question section);
+/// pointer loops are rejected by the hop guard below.
+fn read_dns_name(packet: &[u8], pos: usize, limit: Option<usize>) -> Option<(String, usize)> {
     let mut labels: Vec<String> = Vec::new();
     let mut end_pos = pos;
     let mut jumped = false;
@@ -158,7 +203,12 @@ fn read_dns_name(packet: &[u8], pos: usize) -> Option<(String, usize)> {
             return None; // reserved label types are not text names
         }
         let end = cursor.checked_add(1 + byte)?;
-        if end > packet.len() {
+        let bound = if jumped {
+            packet.len()
+        } else {
+            limit.unwrap_or(packet.len())
+        };
+        if end > bound {
             return None;
         }
         labels.push(String::from_utf8_lossy(&packet[cursor + 1..end]).into_owned());
@@ -186,7 +236,8 @@ fn reverse_dns(ip: Ipv4Addr) -> Option<String> {
     packet.extend_from_slice(&[0x00, 0x00]); // ANCOUNT
     packet.extend_from_slice(&[0x00, 0x00]); // NSCOUNT
     packet.extend_from_slice(&[0x00, 0x00]); // ARCOUNT
-    encode_dns_name(&reverse_arpa(ip), &mut packet);
+    let query_name = reverse_arpa(ip);
+    encode_dns_name(&query_name, &mut packet);
     packet.extend_from_slice(&[0x00, 0x0C]); // QTYPE = PTR
     packet.extend_from_slice(&[0x00, 0x01]); // QCLASS = IN
 
@@ -202,41 +253,81 @@ fn reverse_dns(ip: Ipv4Addr) -> Option<String> {
     if source != SocketAddr::new(IpAddr::V4(resolver), 53) {
         return None;
     }
-    parse_ptr_response(&response[..len])
+    parse_ptr_response(&response[..len], id, &query_name)
 }
 
 /// Extract the first PTR answer name from a raw DNS response packet.
-fn parse_ptr_response(packet: &[u8]) -> Option<String> {
+///
+/// The packet must be a response to *our* query (#45): matching transaction
+/// ID, QR=1, QUERY opcode, NOERROR rcode, and an echoed question section
+/// with the same name/type/class we asked for. Resource-record boundaries
+/// are validated with checked arithmetic and the decoded PTR name may not
+/// consume more than its declared RDLENGTH. Truncated, mismatched,
+/// compressed-loop and malformed records are ignored.
+fn parse_ptr_response(packet: &[u8], expected_id: u16, query_name: &str) -> Option<String> {
     if packet.len() < 12 {
         return None;
     }
+    let id = u16::from_be_bytes([packet[0], packet[1]]);
+    if id != expected_id {
+        return None; // transaction ID mismatch: not our response
+    }
+    let flags = u16::from_be_bytes([packet[2], packet[3]]);
+    if flags & 0x8000 == 0 {
+        return None; // QR must be set: this has to be a response
+    }
+    if flags & 0x7800 != 0 {
+        return None; // opcode must be QUERY (0)
+    }
+    if flags & 0x000F != 0 {
+        return None; // rcode must be NOERROR
+    }
+    let qdcount = u16::from_be_bytes([packet[4], packet[5]]) as usize;
     let ancount = u16::from_be_bytes([packet[6], packet[7]]) as usize;
-    if ancount == 0 {
+    if qdcount != 1 || ancount == 0 {
         return None;
     }
 
-    // Skip the echoed question section (name + QTYPE + QCLASS).
-    let (_, mut pos) = read_dns_name(packet, 12)?;
-    pos += 4;
+    // The echoed question section must match the query we sent.
+    let (qname, mut pos) = read_dns_name(packet, 12, None)?;
+    if !qname.eq_ignore_ascii_case(query_name.trim_matches('.')) {
+        return None;
+    }
+    let after_question = pos.checked_add(4)?; // QTYPE + QCLASS must fit
+    if after_question > packet.len() {
+        return None;
+    }
+    let qtype = u16::from_be_bytes([packet[pos], packet[pos + 1]]);
+    let qclass = u16::from_be_bytes([packet[pos + 2], packet[pos + 3]]);
+    if qtype != 12 || qclass != 1 {
+        return None; // must echo the PTR/IN question
+    }
+    pos = after_question;
 
     for _ in 0..ancount.min(8) {
-        let (name, after_name) = read_dns_name(packet, pos)?;
+        let (name, after_name) = read_dns_name(packet, pos, None)?;
         pos = after_name;
-        if pos + 10 > packet.len() {
-            return None;
+        // TYPE(2) + CLASS(2) + TTL(4) + RDLENGTH(2), checked arithmetic.
+        let rdata = pos.checked_add(10)?;
+        if rdata > packet.len() {
+            return None; // truncated RR header
         }
         let rtype = u16::from_be_bytes([packet[pos], packet[pos + 1]]);
         let rdlength = u16::from_be_bytes([packet[pos + 8], packet[pos + 9]]) as usize;
-        pos += 10;
+        let rdata_end = rdata.checked_add(rdlength)?;
+        if rdata_end > packet.len() {
+            return None; // RDLENGTH runs past the packet
+        }
         if rtype == 12 {
-            // PTR rdata is itself a domain name.
-            let (ptr_name, _) = read_dns_name(packet, pos)?;
+            // PTR rdata is itself a domain name; its inline labels may not
+            // exceed the declared RDLENGTH.
+            let (ptr_name, _) = read_dns_name(packet, rdata, Some(rdata_end))?;
             let trimmed = ptr_name.trim_end_matches('.');
             if !trimmed.is_empty() && !name.is_empty() {
                 return Some(trimmed.to_string());
             }
         }
-        pos += rdlength;
+        pos = rdata_end;
     }
     None
 }
@@ -282,7 +373,9 @@ fn parse_arp_table(text: &str, proc_net: bool) -> std::collections::HashMap<Stri
         // macOS: "? (192.168.x.1) at aa:bb:... on en0"), so pair-scan instead.
         let (ip, mac) = if proc_net {
             match (fields.first(), fields.get(3)) {
-                (Some(ip), Some(mac)) if ip.parse::<Ipv4Addr>().is_ok() && looks_like_mac(mac) => (*ip, *mac),
+                (Some(ip), Some(mac)) if ip.parse::<Ipv4Addr>().is_ok() && looks_like_mac(mac) => {
+                    (*ip, *mac)
+                }
                 _ => continue,
             }
         } else {
@@ -292,7 +385,11 @@ fn parse_arp_table(text: &str, proc_net: bool) -> std::collections::HashMap<Stri
                 if window[0].parse::<Ipv4Addr>().is_ok()
                     && (looks_like_mac(window[1]) || looks_like_mac(window[2]))
                 {
-                    let mac_tok = if looks_like_mac(window[1]) { window[1] } else { window[2] };
+                    let mac_tok = if looks_like_mac(window[1]) {
+                        window[1]
+                    } else {
+                        window[2]
+                    };
                     pair = Some((window[0], mac_tok));
                     break;
                 }
@@ -322,9 +419,9 @@ fn looks_like_mac(token: &str) -> bool {
         return false;
     };
     groups.len() == 6
-        && groups.iter().all(|g| {
-            !g.is_empty() && g.len() <= 2 && g.chars().all(|c| c.is_ascii_hexdigit())
-        })
+        && groups
+            .iter()
+            .all(|g| !g.is_empty() && g.len() <= 2 && g.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// Parse "aa:bb:cc:dd:ee:ff", "aa-bb-cc-dd-ee-ff" or "aabbccddeeff".
@@ -366,11 +463,11 @@ pub fn send_wol(mac: &str) -> Result<(), String> {
 /// deliberately small and easy to extend — an unlisted vendor shows nothing, which is
 /// better than a wrong attribution.
 const OUI_TABLE: &[(&str, &str)] = &[
-    ("00:03:93", "Apple"),                      // verified via IEEE registry lookups
-    ("00:E0:4C", "Realtek Semiconductor"),     // verified via IEEE registry lookups
-    ("00:0C:29", "VMware"),                     // widely documented VMware prefix
-    ("08:00:27", "Oracle VirtualBox"),          // widely documented VirtualBox prefix
-    ("00:15:5D", "Microsoft"),                  // widely documented Microsoft prefix
+    ("00:03:93", "Apple"),                 // verified via IEEE registry lookups
+    ("00:E0:4C", "Realtek Semiconductor"), // verified via IEEE registry lookups
+    ("00:0C:29", "VMware"),                // widely documented VMware prefix
+    ("08:00:27", "Oracle VirtualBox"),     // widely documented VirtualBox prefix
+    ("00:15:5D", "Microsoft"),             // widely documented Microsoft prefix
 ];
 
 /// Best-effort vendor attribution from a MAC address's OUI (first three bytes).
@@ -386,7 +483,11 @@ pub fn vendor_for_mac(mac: &str) -> Option<String> {
     }
     let prefix = &cleaned[..6];
     for (oui, vendor) in OUI_TABLE {
-        let oui_hex: String = oui.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_uppercase();
+        let oui_hex: String = oui
+            .chars()
+            .filter(|c| c.is_ascii_hexdigit())
+            .collect::<String>()
+            .to_uppercase();
         if oui_hex == prefix {
             return Some(vendor.to_string());
         }
@@ -404,58 +505,174 @@ mod tests {
         encode_dns_name("1.1.168.192.in-addr.arpa", &mut buf);
         assert_eq!(buf[0], 1); // "1"
         assert_eq!(&buf[1..2], b"1");
-        let (name, end) = read_dns_name(&buf, 0).unwrap();
+        let (name, end) = read_dns_name(&buf, 0, None).unwrap();
         assert_eq!(name, "1.1.168.192.in-addr.arpa");
         assert_eq!(end, buf.len());
     }
 
+    /// Wire length of a DNS-encoded name: per-label length prefix + root.
+    fn encoded_name_len(name: &str) -> usize {
+        name.split('.').map(|l| 1 + l.len()).sum::<usize>() + 1
+    }
+
+    /// Header + one echoed PTR/IN question + one compressed PTR answer.
+    fn synthetic_ptr_response(id: u16, query: &str) -> Vec<u8> {
+        let mut p: Vec<u8> = Vec::new();
+        p.extend_from_slice(&id.to_be_bytes());
+        p.extend_from_slice(&[0x81, 0x80]); // QR=1, RD, QUERY opcode, NOERROR
+        p.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT = 1
+        p.extend_from_slice(&1u16.to_be_bytes()); // ANCOUNT = 1
+        p.extend_from_slice(&[0, 0, 0, 0]); // NSCOUNT, ARCOUNT
+        encode_dns_name(query, &mut p);
+        p.extend_from_slice(&[0x00, 0x0C, 0x00, 0x01]); // QTYPE PTR, QCLASS IN
+        p.extend_from_slice(&[0xC0, 0x0C]); // answer name: pointer to offset 12
+        p.extend_from_slice(&[0x00, 0x0C, 0x00, 0x01]); // TYPE PTR, CLASS IN
+        p.extend_from_slice(&60u32.to_be_bytes()); // TTL
+        // rdata: "host" + "lan", i.e. 4+1+3+1+1 = 10 bytes.
+        let rdata: &[u8] = &[4, b'h', b'o', b's', b't', 3, b'l', b'a', b'n', 0];
+        p.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+        p.extend_from_slice(rdata);
+        p
+    }
+
     #[test]
     fn parses_synthetic_ptr_response() {
-        // Build: header + question(3www) + answer with compression pointer.
-        let mut p: Vec<u8> = vec![0xAB, 0xCD, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0, 0, 0, 0];
-        p.extend_from_slice(&[3, b'w', b'w', b'w', 0]); // question name "www"
-        p.extend_from_slice(&[0, 12, 0, 1]); // QTYPE PTR, QCLASS IN
-        p.extend_from_slice(&[0xC0, 0x0C]); // answer name: pointer to offset 12
-        p.extend_from_slice(&[0, 12, 0, 1]); // TYPE PTR, CLASS IN
-        p.extend_from_slice(&[0, 0, 0x3C, 0x00]); // TTL 60
-        // rdata: "host" + "lan", i.e. 4+1+3+1 = 9 bytes
-        p.extend_from_slice(&[0, 9]); // RDLENGTH 9
-        p.extend_from_slice(&[4, b'h', b'o', b's', b't', 3, b'l', b'a', b'n', 0]);
-
+        let query = "30.1.168.192.in-addr.arpa";
         // The returned name is the PTR rdata ("host.lan"), not the question name.
-        let name = parse_ptr_response(&p).expect("should parse PTR answer");
+        let name = parse_ptr_response(&synthetic_ptr_response(0xABCD, query), 0xABCD, query)
+            .expect("should parse PTR answer");
         assert_eq!(name, "host.lan");
     }
 
     #[test]
+    fn rejects_wrong_transaction_id_and_non_responses() {
+        let query = "30.1.168.192.in-addr.arpa";
+        assert!(
+            parse_ptr_response(&synthetic_ptr_response(0xABCD, query), 0x1234, query).is_none()
+        );
+        let mut not_response = synthetic_ptr_response(0xABCD, query);
+        not_response[2] &= !0x80; // QR cleared: query, not response
+        assert!(parse_ptr_response(&not_response, 0xABCD, query).is_none());
+    }
+
+    #[test]
+    fn rejects_nxdomain_and_servfail() {
+        let query = "30.1.168.192.in-addr.arpa";
+        let mut nx = synthetic_ptr_response(0xABCD, query);
+        nx[3] = 0x83; // RCODE NXDOMAIN
+        assert!(parse_ptr_response(&nx, 0xABCD, query).is_none());
+        let mut sf = synthetic_ptr_response(0xABCD, query);
+        sf[3] = 0x82; // RCODE SERVFAIL
+        assert!(parse_ptr_response(&sf, 0xABCD, query).is_none());
+    }
+
+    #[test]
+    fn rejects_mismatched_question() {
+        let query = "30.1.168.192.in-addr.arpa";
+        let other = synthetic_ptr_response(0xABCD, "1.0.0.127.in-addr.arpa");
+        assert!(parse_ptr_response(&other, 0xABCD, query).is_none());
+        // Echoed question with the wrong QTYPE is rejected too.
+        let mut bad = synthetic_ptr_response(0xABCD, query);
+        let q_end = 12 + encoded_name_len(query);
+        bad[q_end + 1] = 1; // QTYPE A instead of PTR
+        assert!(parse_ptr_response(&bad, 0xABCD, query).is_none());
+    }
+
+    #[test]
+    fn rejects_truncated_records_and_oversized_rdlength() {
+        let query = "30.1.168.192.in-addr.arpa";
+        let q_end = 12 + encoded_name_len(query) + 4;
+        let mut cut = synthetic_ptr_response(0xABCD, query);
+        cut.truncate(q_end + 2 + 8); // answer RR header incomplete
+        assert!(parse_ptr_response(&cut, 0xABCD, query).is_none());
+
+        let mut big = synthetic_ptr_response(0xABCD, query);
+        let rdlen_off = q_end + 2 + 8;
+        big[rdlen_off] = 0xFF; // RDLENGTH 65535: runs past the packet
+        big[rdlen_off + 1] = 0xFF;
+        assert!(parse_ptr_response(&big, 0xABCD, query).is_none());
+    }
+
+    #[test]
+    fn rejects_ptr_name_crossing_rdlength() {
+        let query = "30.1.168.192.in-addr.arpa";
+        let mut small = synthetic_ptr_response(0xABCD, query);
+        let rdlen_off = 12 + encoded_name_len(query) + 4 + 2 + 8;
+        small[rdlen_off] = 0;
+        small[rdlen_off + 1] = 4; // declared bound shorter than the encoded name
+        assert!(parse_ptr_response(&small, 0xABCD, query).is_none());
+    }
+
+    #[test]
+    fn rejects_compression_pointers_outside_packet_and_loops() {
+        let query = "30.1.168.192.in-addr.arpa";
+        let q_end = 12 + encoded_name_len(query) + 4;
+        let mut outside = synthetic_ptr_response(0xABCD, query);
+        outside[q_end] = 0xC0;
+        outside[q_end + 1] = 0xFF; // pointer target past the packet
+        assert!(parse_ptr_response(&outside, 0xABCD, query).is_none());
+        let mut looped = synthetic_ptr_response(0xABCD, query);
+        looped[q_end] = 0xC0;
+        looped[q_end + 1] = q_end as u8; // pointer that targets itself
+        assert!(parse_ptr_response(&looped, 0xABCD, query).is_none());
+    }
+
+    #[test]
     fn rejects_truncated_responses() {
-        assert!(parse_ptr_response(&[0; 4]).is_none());
+        let query = "30.1.168.192.in-addr.arpa";
+        assert!(parse_ptr_response(&[0; 4], 0xABCD, query).is_none());
         // Valid header but ANCOUNT = 0.
-        let p: Vec<u8> = vec![0, 0, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0];
-        assert!(parse_ptr_response(&p).is_none());
+        let mut p = synthetic_ptr_response(0xABCD, query);
+        p[6] = 0;
+        p[7] = 0;
+        assert!(parse_ptr_response(&p, 0xABCD, query).is_none());
     }
 
     #[test]
     fn parses_mac_variants() {
-        assert_eq!(parse_mac("AA:BB:CC:DD:EE:FF").unwrap(), [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
-        assert_eq!(parse_mac("aa-bb-cc-dd-ee-ff").unwrap(), [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
-        assert_eq!(parse_mac("aabbccddeeff").unwrap(), [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
+        assert_eq!(
+            parse_mac("AA:BB:CC:DD:EE:FF").unwrap(),
+            [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]
+        );
+        assert_eq!(
+            parse_mac("aa-bb-cc-dd-ee-ff").unwrap(),
+            [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]
+        );
+        assert_eq!(
+            parse_mac("aabbccddeeff").unwrap(),
+            [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]
+        );
         assert!(parse_mac("not-a-mac").is_err());
         assert!(parse_mac("gg:hh").is_err());
     }
 
     #[test]
     fn builds_reverse_arpa() {
-        assert_eq!(reverse_arpa(Ipv4Addr::new(192, 168, 1, 30)), "30.1.168.192.in-addr.arpa");
+        assert_eq!(
+            reverse_arpa(Ipv4Addr::new(192, 168, 1, 30)),
+            "30.1.168.192.in-addr.arpa"
+        );
     }
 
     #[test]
     fn maps_known_oui_prefixes() {
-        assert_eq!(vendor_for_mac("00:03:93:aa:bb:cc"), Some("Apple".to_string()));
-        assert_eq!(vendor_for_mac("00-e0-4c-11-22-33"), Some("Realtek Semiconductor".to_string()));
+        assert_eq!(
+            vendor_for_mac("00:03:93:aa:bb:cc"),
+            Some("Apple".to_string())
+        );
+        assert_eq!(
+            vendor_for_mac("00-e0-4c-11-22-33"),
+            Some("Realtek Semiconductor".to_string())
+        );
         assert_eq!(vendor_for_mac("000C29AABBCCDD"), Some("VMware".to_string()));
-        assert_eq!(vendor_for_mac("08:00:27:aa:bb:cc"), Some("Oracle VirtualBox".to_string()));
-        assert_eq!(vendor_for_mac("00:15:5d:aa:bb:cc"), Some("Microsoft".to_string()));
+        assert_eq!(
+            vendor_for_mac("08:00:27:aa:bb:cc"),
+            Some("Oracle VirtualBox".to_string())
+        );
+        assert_eq!(
+            vendor_for_mac("00:15:5d:aa:bb:cc"),
+            Some("Microsoft".to_string())
+        );
     }
 
     #[test]
@@ -467,45 +684,70 @@ mod tests {
     }
     #[test]
     fn parses_hosts_file_content_pure() {
-        let content = "\n# comment line\n127.0.0.1 localhost\n192.168.1.10 win-workstation.lan win-office\n";
-        assert_eq!(hostname_from_hosts_content(content, "192.168.1.10").as_deref(), Some("win-workstation.lan"));
+        let content =
+            "\n# comment line\n127.0.0.1 localhost\n192.168.1.10 win-workstation.lan win-office\n";
+        assert_eq!(
+            hostname_from_hosts_content(content, "192.168.1.10").as_deref(),
+            Some("win-workstation.lan")
+        );
     }
 
     #[test]
     fn parses_proc_net_arp_table() {
-        let text = "IP address       HW type     Flags   HW address\n"
-            .to_string()
+        let text = "IP address       HW type     Flags   HW address\n".to_string()
             + "192.168.1.10      0x1         0x2     00:e0:4c:aa:bb:cc\n"
             + "192.168.1.11      0x1        0x6     00:00:00:00:00:00\n";
         let map = parse_arp_table(&text, true);
-        assert_eq!(map.get("192.168.1.10").map(String::as_str), Some("00:e0:4c:aa:bb:cc"));
+        assert_eq!(
+            map.get("192.168.1.10").map(String::as_str),
+            Some("00:e0:4c:aa:bb:cc")
+        );
         assert!(!map.contains_key("192.168.1.11"));
         assert_eq!(map.len(), 1);
     }
 
     #[test]
     fn parses_windows_and_macos_arp_output() {
-        let windows: String = "Interface: 192.168.1.10 --- 0xb\n"
-            .to_string()
+        let windows: String = "Interface: 192.168.1.10 --- 0xb\n".to_string()
             + "  Internet Address Physical Address Type\n"
             + "    192.168.1.10      aa-bb-cc-dd-ee-ff     dynamic\n";
         let map = parse_arp_table(&windows, false);
-        assert_eq!(map.get("192.168.1.10").map(String::as_str), Some("aa-bb-cc-dd-ee-ff"));
+        assert_eq!(
+            map.get("192.168.1.10").map(String::as_str),
+            Some("aa-bb-cc-dd-ee-ff")
+        );
         let macos = "? (192.168.1.10) at 10:22:b0:33:44:55 on en0 ifscope\n";
         let map = parse_arp_table(macos, false);
-        assert_eq!(map.get("192.168.1.10").map(String::as_str), Some("10:22:b0:33:44:55"));
+        assert_eq!(
+            map.get("192.168.1.10").map(String::as_str),
+            Some("10:22:b0:33:44:55")
+        );
     }
 
     #[test]
     fn parses_resolver_from_ipconfig_output() {
-        let output: String = "Windows IP Configuration\n"
-            .to_string()
-            + "      DNS Servers . . . : 192." + "168.1" + ".10\n"
+        let output: String = "Windows IP Configuration\n".to_string()
+            + "      DNS Servers . . . : 192."
+            + "168.1"
+            + ".10\n"
             + "      Description . . . : Realtek\n";
         assert_eq!(
             resolver_from_ipconfig(&output),
             Some(std::net::Ipv4Addr::new(192, 168, 1, 10)),
         );
         assert_eq!(resolver_from_ipconfig("nothing here\n"), None);
+    }
+
+    #[test]
+    fn parses_multiple_ipconfig_dns_servers_in_order() {
+        let output: String = "Windows IP Configuration\n".to_string()
+            + "      DNS Servers . . . : 192.168.1.1\n"
+            + "      DNS Servers . . . : 192.168.1.2\n"
+            + "      DNS Servers . . . : 192.168.1.1\n"
+            + "      Description . . . : Realtek\n";
+        assert_eq!(
+            resolvers_from_ipconfig(&output),
+            vec!["192.168.1.1".to_string(), "192.168.1.2".to_string()],
+        );
     }
 }

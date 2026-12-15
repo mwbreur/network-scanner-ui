@@ -63,7 +63,9 @@ pub fn discover() -> Vec<DiscoveredPrefix> {
     const INITIAL_SIZE: u32 = 15_000;
     let mut size: u32 = INITIAL_SIZE;
     let mut buffer: Vec<u8> = vec![0; INITIAL_SIZE as usize];
-    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER
+    let flags = GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_DNS_SERVER
         | GAA_FLAG_INCLUDE_PREFIX;
 
     // Two-call pattern: the first call fails with ERROR_BUFFER_OVERFLOW and
@@ -103,7 +105,8 @@ pub fn discover() -> Vec<DiscoveredPrefix> {
         while !unicast.is_null() {
             // SAFETY: each unicast link is valid until its Next is null.
             let entry = unsafe { &*unicast };
-            if let Some((family, addr)) = inet_family_and_v6(entry.Address.lpSockaddr as *const u8) {
+            if let Some((family, addr)) = inet_family_and_v6(entry.Address.lpSockaddr as *const u8)
+            {
                 if family == AF_INET6 as u16
                     && !addr.is_loopback()
                     && !addr.is_unspecified()

@@ -25,7 +25,9 @@ pub(crate) fn build_prefix(addr: Ipv6Addr, len: u8, iface: Option<String>) -> Di
         sample_last: last,
         scope: crate::ipv6::classify_prefix(network).to_string(),
         interface: iface,
-        total_addrs: 1u128.checked_shl((128 - u32::from(len)).min(127)).unwrap_or(u128::MAX),
+        total_addrs: 1u128
+            .checked_shl((128 - u32::from(len)).min(127))
+            .unwrap_or(u128::MAX),
     }
 }
 
@@ -61,7 +63,10 @@ pub(crate) fn dedupe_by_interface(prefixes: Vec<DiscoveredPrefix>) -> Vec<Discov
     use std::collections::BTreeMap;
     let mut unique: BTreeMap<(String, String), DiscoveredPrefix> = BTreeMap::new();
     for item in prefixes {
-        let key = (item.prefix.clone(), item.interface.clone().unwrap_or_default());
+        let key = (
+            item.prefix.clone(),
+            item.interface.clone().unwrap_or_default(),
+        );
         unique.entry(key).or_insert_with(|| item);
     }
     unique.into_values().collect()
@@ -73,7 +78,11 @@ mod tests {
 
     #[test]
     fn build_prefix_normalizes_host_bits_and_caps_samples() {
-        let p = build_prefix("fd00:abcd:1234::9fee:feba:dcaf:e17".parse().unwrap(), 64, Some("eth0".into()));
+        let p = build_prefix(
+            "fd00:abcd:1234::9fee:feba:dcaf:e17".parse().unwrap(),
+            64,
+            Some("eth0".into()),
+        );
         assert_eq!(p.prefix, "fd00:abcd:1234::/64");
         assert_eq!(p.scope, "ula");
         assert_eq!(p.sample_first, "fd00:abcd:1234::");
@@ -95,12 +104,16 @@ mod tests {
     #[test]
     fn mask_to_prefix_length_accepts_valid_masks() {
         let mut m64 = [0u8; 16];
-        for b in m64.iter_mut().take(8) { *b = 0xff; }
+        for b in m64.iter_mut().take(8) {
+            *b = 0xff;
+        }
         assert_eq!(prefix_len_from_mask(&m64), Some(64));
-        let mut m128 = [0xffu8; 16];
+        let m128 = [0xffu8; 16];
         assert_eq!(prefix_len_from_mask(&m128), Some(128));
         let mut m32 = [0u8; 16];
-        for b in m32.iter_mut().take(4) { *b = 0xff; }
+        for b in m32.iter_mut().take(4) {
+            *b = 0xff;
+        }
         assert_eq!(prefix_len_from_mask(&m32), Some(32));
         assert_eq!(prefix_len_from_mask(&[0u8; 16]), Some(0));
     }

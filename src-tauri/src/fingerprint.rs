@@ -85,19 +85,31 @@ pub fn fingerprint_host(
     for (port, role, weight) in PORT_ROLE_HINTS {
         if open_ports.contains(port) {
             *scores.entry(role).or_default() += weight;
-            evidence.push(Evidence { source: "ports".into(), detail: format!("open port {port} suggests {role}"), weight: *weight });
+            evidence.push(Evidence {
+                source: "ports".into(),
+                detail: format!("open port {port} suggests {role}"),
+                weight: *weight,
+            });
         }
     }
     if let Some(true) = last_octet_is_gateway {
         *scores.entry("gateway").or_default() += 0.3;
-        evidence.push(Evidence { source: "ports".into(), detail: format!("address {ip} ends in .1/.254"), weight: 0.3 });
+        evidence.push(Evidence {
+            source: "ports".into(),
+            detail: format!("address {ip} ends in .1/.254"),
+            weight: 0.3,
+        });
     }
 
     if let Some(name) = hostname.map(|s| s.to_lowercase()) {
         for (needle, role, weight) in HOSTNAME_ROLE_HINTS {
             if name.contains(needle) {
                 *scores.entry(role).or_default() += weight;
-                evidence.push(Evidence { source: "hostname".into(), detail: format!("hostname '{name}' matches '{needle}'"), weight: *weight });
+                evidence.push(Evidence {
+                    source: "hostname".into(),
+                    detail: format!("hostname '{name}' matches '{needle}'"),
+                    weight: *weight,
+                });
             }
         }
     }
@@ -105,36 +117,67 @@ pub fn fingerprint_host(
     if let Some(v) = vendor {
         // OUI vendor alone is weak evidence but supports common roles.
         let lower = v.to_lowercase();
-        let hint: Option<(&str, f32)> =
-            if lower.contains("rack") || lower.contains("server") { Some(("server", 0.25)) }
-            else if lower.contains("cisco") || lower.contains("ubiquiti") || lower.contains("mikrotik") { Some(("gateway", 0.2)) }
-            else if lower.contains("hp") || lower.contains("lexmark") || lower.contains("canon") || lower.contains("epson") || lower.contains("brother") { Some(("printer", 0.3)) }
-            else if lower.contains("hikvision") || lower.contains("dahua") || lower.contains("axis") { Some(("camera", 0.35)) }
-            else { None };
+        let hint: Option<(&str, f32)> = if lower.contains("rack") || lower.contains("server") {
+            Some(("server", 0.25))
+        } else if lower.contains("cisco")
+            || lower.contains("ubiquiti")
+            || lower.contains("mikrotik")
+        {
+            Some(("gateway", 0.2))
+        } else if lower.contains("hp")
+            || lower.contains("lexmark")
+            || lower.contains("canon")
+            || lower.contains("epson")
+            || lower.contains("brother")
+        {
+            Some(("printer", 0.3))
+        } else if lower.contains("hikvision") || lower.contains("dahua") || lower.contains("axis") {
+            Some(("camera", 0.35))
+        } else {
+            None
+        };
         if let Some((role, weight)) = hint {
             *scores.entry(role).or_default() += weight;
-            evidence.push(Evidence { source: "oui".into(), detail: format!("OUI vendor '{v}' suggests {role}"), weight });
+            evidence.push(Evidence {
+                source: "oui".into(),
+                detail: format!("OUI vendor '{v}' suggests {role}"),
+                weight,
+            });
         }
     }
 
     if let Some(desc) = snmp_description.map(|s| s.to_lowercase()) {
-        let hint: Option<(&str, f32)> =
-            if desc.contains("printer") { Some(("printer", 0.6)) }
-            else if desc.contains("nas") || desc.contains("storage") { Some(("nas", 0.55)) }
-            else if desc.contains("camera") || desc.contains("video") { Some(("camera", 0.55)) }
-            else if desc.contains("esx") || desc.contains("proxmox") || desc.contains("virtual") { Some(("hypervisor", 0.55)) }
-            else if desc.contains("router") || desc.contains("switch") { Some(("gateway", 0.5)) }
-            else { None };
+        let hint: Option<(&str, f32)> = if desc.contains("printer") {
+            Some(("printer", 0.6))
+        } else if desc.contains("nas") || desc.contains("storage") {
+            Some(("nas", 0.55))
+        } else if desc.contains("camera") || desc.contains("video") {
+            Some(("camera", 0.55))
+        } else if desc.contains("esx") || desc.contains("proxmox") || desc.contains("virtual") {
+            Some(("hypervisor", 0.55))
+        } else if desc.contains("router") || desc.contains("switch") {
+            Some(("gateway", 0.5))
+        } else {
+            None
+        };
         if let Some((role, weight)) = hint {
             *scores.entry(role).or_default() += weight;
-            evidence.push(Evidence { source: "snmp".into(), detail: "sysDescr matches role keywords".into(), weight });
+            evidence.push(Evidence {
+                source: "snmp".into(),
+                detail: "sysDescr matches role keywords".into(),
+                weight,
+            });
         }
     }
 
     // SSH+web together reads as a server; require both.
     if open_ports.contains(&22) && (open_ports.contains(&80) || open_ports.contains(&443)) {
         *scores.entry("server").or_default() += 0.2;
-        evidence.push(Evidence { source: "ports".into(), detail: "SSH alongside HTTP(S) suggests a server".into(), weight: 0.2 });
+        evidence.push(Evidence {
+            source: "ports".into(),
+            detail: "SSH alongside HTTP(S) suggests a server".into(),
+            weight: 0.2,
+        });
     }
 
     let (best_role, best_score) = scores
@@ -145,10 +188,19 @@ pub fn fingerprint_host(
 
     // Confidence: saturating curve, never above 0.95 from passive evidence alone.
     let confidence = (best_score / (best_score + 0.5)).min(0.95);
-    let role = if best_score >= 0.3 { best_role } else { "unknown" }.to_string();
+    let role = if best_score >= 0.3 {
+        best_role
+    } else {
+        "unknown"
+    }
+    .to_string();
 
     // Strongest evidence first, capped for display.
-    evidence.sort_by(|a, b| b.weight.partial_cmp(&a.weight).unwrap_or(std::cmp::Ordering::Equal));
+    evidence.sort_by(|a, b| {
+        b.weight
+            .partial_cmp(&a.weight)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     evidence.truncate(6);
 
     FingerprintReport {
@@ -220,7 +272,15 @@ pub fn build_get_request(community: &str, oid: &str) -> Vec<u8> {
     let null_tlv = ber_tlv(0x05, &[]);
     let varbind = ber_tlv(0x30, &[oid_tlv, null_tlv].concat());
     let varbind_list = ber_tlv(0x30, &[varbind].concat());
-    let pdu = [version, community_tlv, req_id, no_error, no_error_index, varbind_list].concat();
+    let pdu = [
+        version,
+        community_tlv,
+        req_id,
+        no_error,
+        no_error_index,
+        varbind_list,
+    ]
+    .concat();
     // Full message envelope: SEQUENCE { GetRequest } — mirrors the response
     // layout parse_get_response expects.
     ber_tlv(0x30, &ber_tlv(0xa0, &pdu))
@@ -234,17 +294,30 @@ pub fn parse_get_response(data: &[u8]) -> Vec<(String, String)> {
     let mut pos = 0;
     // Skip envelope: SEQUENCE > PDU(0xa2) > integer, integer, integer, list
     fn read_tlv(buf: &[u8], pos: &mut usize) -> Option<(u8, Vec<u8>)> {
-        if *pos >= buf.len() { return None; }
-        let tag = buf[*pos]; *pos += 1;
-        if *pos >= buf.len() { return None; }
-        let mut len = buf[*pos] as usize; *pos += 1;
+        if *pos >= buf.len() {
+            return None;
+        }
+        let tag = buf[*pos];
+        *pos += 1;
+        if *pos >= buf.len() {
+            return None;
+        }
+        let mut len = buf[*pos] as usize;
+        *pos += 1;
         if len & 0x80 != 0 {
             let n = len & 0x7f;
-            if n > 4 || *pos + n > buf.len() { return None; }
+            if n > 4 || *pos + n > buf.len() {
+                return None;
+            }
             len = 0;
-            for _ in 0..n { len = (len << 8) | buf[*pos] as usize; *pos += 1; }
+            for _ in 0..n {
+                len = (len << 8) | buf[*pos] as usize;
+                *pos += 1;
+            }
         }
-        if *pos + len > buf.len() { return None; }
+        if *pos + len > buf.len() {
+            return None;
+        }
         let content = buf[*pos..*pos + len].to_vec();
         *pos += len;
         Some((tag, content))
@@ -253,21 +326,29 @@ pub fn parse_get_response(data: &[u8]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     // Envelope SEQUENCE: consume the header, then parse INSIDE its content
     // (skipping the content wholesale would jump past the PDU).
-    let Some((_, envelope_content)) = read_tlv(data, &mut pos) else { return out };
+    let Some((_, envelope_content)) = read_tlv(data, &mut pos) else {
+        return out;
+    };
     let mut epos = 0;
     // PDU 0xa2 (GetResponse)
-    let Some((_, pdu)) = read_tlv(&envelope_content, &mut epos) else { return out };
+    let Some((_, pdu)) = read_tlv(&envelope_content, &mut epos) else {
+        return out;
+    };
     // PDU content: err-status, err-index, varbind-list — request-id first
     let mut ppos = 0;
     let _ = read_tlv(&pdu, &mut ppos); // request-id
     let _ = read_tlv(&pdu, &mut ppos); // error-status
     let _ = read_tlv(&pdu, &mut ppos); // error-index
-    let Some((0x30, list)) = read_tlv(&pdu, &mut ppos) else { return out };
+    let Some((0x30, list)) = read_tlv(&pdu, &mut ppos) else {
+        return out;
+    };
 
     let mut lpos = 0;
     while let Some((0x30, varbind)) = read_tlv(&list, &mut lpos) {
         let mut vpos = 0;
-        let Some((0x06, oid_bytes)) = read_tlv(&varbind, &mut vpos) else { continue };
+        let Some((0x06, oid_bytes)) = read_tlv(&varbind, &mut vpos) else {
+            continue;
+        };
         let oid_str = decode_oid_bytes(&oid_bytes);
         // Value: next TLV, accept OCTET STRING (0x04), skip others.
         let value = match read_tlv(&varbind, &mut vpos) {
@@ -286,19 +367,35 @@ pub(crate) fn decode_oid_bytes(bytes: &[u8]) -> String {
     let mut acc: u64 = 0;
     for &b in bytes.iter().skip(1) {
         acc = (acc << 7) | (b & 0x7f) as u64;
-        if b & 0x80 == 0 { nums.push(acc); acc = 0; }
+        if b & 0x80 == 0 {
+            nums.push(acc);
+            acc = 0;
+        }
     }
-    nums.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(".")
+    nums.iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 // Global rate limiter: at most one SNMP probe per 50ms, max 64 per minute
 // (sliding window — the budget refreshes so a long session never permanently
 // disables probing after the first 64 probes).
 const SNMP_WINDOW: Duration = Duration::from_secs(60);
-struct SnmpLimiter { last: Option<Instant>, count: usize, window_start: Instant }
+struct SnmpLimiter {
+    last: Option<Instant>,
+    count: usize,
+    window_start: Instant,
+}
 fn limiter() -> &'static Mutex<SnmpLimiter> {
     static L: OnceLock<Mutex<SnmpLimiter>> = OnceLock::new();
-    L.get_or_init(|| Mutex::new(SnmpLimiter { last: None, count: 0, window_start: Instant::now() }))
+    L.get_or_init(|| {
+        Mutex::new(SnmpLimiter {
+            last: None,
+            count: 0,
+            window_start: Instant::now(),
+        })
+    })
 }
 
 pub const SNMP_MAX_PROBES_PER_BURST: usize = 64;
@@ -307,7 +404,11 @@ const SYS_NAME: &str = "1.3.6.1.2.1.1.5.0";
 
 /// One read-only SNMP v2c GET against port 161. Rate limited and timeout-bounded;
 /// errors are just None — fingerprinting degrades to passive evidence.
-pub async fn snmp_probe(ip: Ipv4Addr, community: &str, timeout: Duration) -> Option<(String, String)> {
+pub async fn snmp_probe(
+    ip: Ipv4Addr,
+    community: &str,
+    timeout: Duration,
+) -> Option<(String, String)> {
     // Acquire the slot in a scope that ends before any await: the MutexGuard
     // is not Send, so it must never be alive across a suspension point.
     let wait = {
@@ -317,9 +418,12 @@ pub async fn snmp_probe(ip: Ipv4Addr, community: &str, timeout: Duration) -> Opt
             l.window_start = Instant::now();
             l.count = 0;
         }
-        if l.count >= SNMP_MAX_PROBES_PER_BURST { return None; }
+        if l.count >= SNMP_MAX_PROBES_PER_BURST {
+            return None;
+        }
         let now = Instant::now();
-        let next_slot = l.last
+        let next_slot = l
+            .last
             .map(|last| last + Duration::from_millis(50))
             .unwrap_or(now);
         let w = next_slot.saturating_duration_since(now);
@@ -335,13 +439,23 @@ pub async fn snmp_probe(ip: Ipv4Addr, community: &str, timeout: Duration) -> Opt
     // Connect filters responses to the requested host and makes recv() valid.
     sock.connect(target).await.ok()?;
     // Two sequential GETs keep the decoder trivial and stay read-only.
-    sock.send(&build_get_request(community, SYS_DESCR)).await.ok()?;
+    sock.send(&build_get_request(community, SYS_DESCR))
+        .await
+        .ok()?;
     let mut buf = [0u8; 4096];
-    let resp = tokio::time::timeout(timeout, sock.recv(&mut buf)).await.ok()?.ok()?;
+    let resp = tokio::time::timeout(timeout, sock.recv(&mut buf))
+        .await
+        .ok()?
+        .ok()?;
     let first = parse_get_response(&buf[..resp]).into_iter().next();
 
-    sock.send(&build_get_request(community, SYS_NAME)).await.ok()?;
-    let resp2 = tokio::time::timeout(timeout, sock.recv(&mut buf)).await.ok()?.ok()?;
+    sock.send(&build_get_request(community, SYS_NAME))
+        .await
+        .ok()?;
+    let resp2 = tokio::time::timeout(timeout, sock.recv(&mut buf))
+        .await
+        .ok()?
+        .ok()?;
     let second = parse_get_response(&buf[..resp2]).into_iter().next();
 
     match (first, second) {
@@ -352,16 +466,20 @@ pub async fn snmp_probe(ip: Ipv4Addr, community: &str, timeout: Duration) -> Opt
 }
 
 /// Fingerprint one host, optionally probing SNMP first.
-pub async fn analyze(ip_str: &str, info: &crate::HostInfo, use_snmp: bool, community: &str) -> FingerprintReport {
+pub async fn analyze(
+    ip_str: &str,
+    info: &crate::HostInfo,
+    use_snmp: bool,
+    community: &str,
+) -> FingerprintReport {
     let mut snmp_desc: Option<String> = None;
     let mut snmp_name: Option<String> = None;
-    if use_snmp {
-        if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
-            if let Some((name, descr)) = snmp_probe(ip, community, Duration::from_millis(800)).await {
-                snmp_name = Some(name);
-                snmp_desc = Some(descr);
-            }
-        }
+    if use_snmp
+        && let Ok(ip) = ip_str.parse::<Ipv4Addr>()
+        && let Some((name, descr)) = snmp_probe(ip, community, Duration::from_millis(800)).await
+    {
+        snmp_name = Some(name);
+        snmp_desc = Some(descr);
     }
     // SNMP-discovered name supplements (never overrides) scan evidence.
     let mut report = fingerprint_host(
@@ -379,11 +497,19 @@ pub async fn analyze(ip_str: &str, info: &crate::HostInfo, use_snmp: bool, commu
 mod tests {
     use super::*;
 
-    fn ports(p: &[u16]) -> Vec<u16> { p.to_vec() }
+    fn ports(p: &[u16]) -> Vec<u16> {
+        p.to_vec()
+    }
 
     #[test]
     fn printer_is_detected_from_port_and_hostname() {
-        let r = fingerprint_host("10.0.0.9", &ports(&[9100, 80]), Some("office-printer"), None, None);
+        let r = fingerprint_host(
+            "10.0.0.9",
+            &ports(&[9100, 80]),
+            Some("office-printer"),
+            None,
+            None,
+        );
         assert_eq!(r.role, "printer");
         assert!(r.confidence >= 0.3);
         assert!(r.evidence.iter().any(|e| e.source == "ports"));
@@ -391,7 +517,13 @@ mod tests {
 
     #[test]
     fn gateway_detected_from_address_and_dhcp_dns() {
-        let r = fingerprint_host("192.168.1.1", &ports(&[53, 67, 443]), None, Some("Ubiquiti Inc."), None);
+        let r = fingerprint_host(
+            "192.168.1.1",
+            &ports(&[53, 67, 443]),
+            None,
+            Some("Ubiquiti Inc."),
+            None,
+        );
         assert_eq!(r.role, "gateway");
     }
 
@@ -405,7 +537,13 @@ mod tests {
     #[test]
     fn snmp_description_boosts_confidence() {
         let passive = fingerprint_host("10.0.0.9", &ports(&[80]), None, None, None);
-        let with_snmp = fingerprint_host("10.0.0.9", &ports(&[80]), None, None, Some("Linux NAS-4200 Storage Server"));
+        let with_snmp = fingerprint_host(
+            "10.0.0.9",
+            &ports(&[80]),
+            None,
+            None,
+            Some("Linux NAS-4200 Storage Server"),
+        );
         assert_eq!(with_snmp.role, "nas");
         assert!(with_snmp.confidence > passive.confidence);
         assert!(with_snmp.evidence.iter().any(|e| e.source == "snmp"));
@@ -413,8 +551,20 @@ mod tests {
 
     #[test]
     fn scoring_is_deterministic() {
-        let a = fingerprint_host("10.0.0.1", &ports(&[53, 443]), Some("router"), Some("Cisco"), None);
-        let b = fingerprint_host("10.0.0.1", &ports(&[53, 443]), Some("router"), Some("Cisco"), None);
+        let a = fingerprint_host(
+            "10.0.0.1",
+            &ports(&[53, 443]),
+            Some("router"),
+            Some("Cisco"),
+            None,
+        );
+        let b = fingerprint_host(
+            "10.0.0.1",
+            &ports(&[53, 443]),
+            Some("router"),
+            Some("Cisco"),
+            None,
+        );
         assert_eq!(a.role, b.role);
         assert_eq!(a.confidence, b.confidence);
     }
@@ -425,15 +575,26 @@ mod tests {
         let req = build_get_request("public", oid);
         // Sanity: request is a well-formed ASN.1 envelope starting 0x30.
         assert_eq!(req[0], 0x30);
-        assert!(req.windows(2).any(|window| window == [0x05, 0x00]),
-            "SNMP GetRequest VarBind must include an ASN.1 NULL value");
+        assert!(
+            req.windows(2).any(|window| window == [0x05, 0x00]),
+            "SNMP GetRequest VarBind must include an ASN.1 NULL value"
+        );
 
         // Build a synthetic GetResponse containing one varbind with an
         // OctetString value, then parse it back (fixture-driven, issue #12).
         let oid_encoded = encode_oid(oid);
-        let varbind = ber_tlv(0x30, &[ber_tlv(0x06, &oid_encoded), ber_tlv(0x04, b"Linux router")].concat());
+        let varbind = ber_tlv(
+            0x30,
+            &[ber_tlv(0x06, &oid_encoded), ber_tlv(0x04, b"Linux router")].concat(),
+        );
         let list = ber_tlv(0x30, &[varbind].concat());
-        let pdu = [ber_tlv(0x02, &[0x01, 0x2A]), ber_tlv(0x02, &[0x00]), ber_tlv(0x02, &[0x00]), list].concat();
+        let pdu = [
+            ber_tlv(0x02, &[0x01, 0x2A]),
+            ber_tlv(0x02, &[0x00]),
+            ber_tlv(0x02, &[0x00]),
+            list,
+        ]
+        .concat();
         let envelope = ber_tlv(0x30, &[ber_tlv(0xa2, &pdu)].concat());
         let parsed = parse_get_response(&envelope);
         assert_eq!(parsed.len(), 1);

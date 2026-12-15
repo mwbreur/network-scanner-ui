@@ -6,8 +6,8 @@
 // produces catch-up writes because snapshots are only written by real scans.
 
 use std::collections::HashMap;
-use tauri::Manager;
 use std::path::PathBuf;
+use tauri::Manager;
 
 use crate::HostInfo;
 
@@ -68,7 +68,9 @@ pub const MIN_RETENTION: usize = 1;
 pub fn snapshot_path(dir: &std::path::Path, id: &str) -> Result<PathBuf, String> {
     let valid = !id.is_empty()
         && id.len() <= 80
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
     if !valid {
         return Err("Invalid snapshot ID".to_string());
     }
@@ -180,8 +182,20 @@ mod tests {
             snapshot_path(dir, "scan-1760000000000-a1b2c3").unwrap(),
             dir.join("scan-1760000000000-a1b2c3.json")
         );
-        for bad in ["", "../outside", "a/b", r"a\\b", ".", "..", "/tmp/file", "a.b"] {
-            assert!(snapshot_path(dir, bad).is_err(), "accepted unsafe ID: {bad}");
+        for bad in [
+            "",
+            "../outside",
+            "a/b",
+            r"a\\b",
+            ".",
+            "..",
+            "/tmp/file",
+            "a.b",
+        ] {
+            assert!(
+                snapshot_path(dir, bad).is_err(),
+                "accepted unsafe ID: {bad}"
+            );
         }
         assert!(snapshot_path(dir, &"a".repeat(81)).is_err());
     }
@@ -191,7 +205,10 @@ mod tests {
         let summaries = vec![summary("a", 100), summary("b", 300), summary("c", 200)];
         let (kept, dropped) = apply_retention(summaries, 2);
         // Newest-first: b (300) and c (200) survive; a (100) is dropped.
-        assert_eq!(kept.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+        assert_eq!(
+            kept.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["b", "c"]
+        );
         assert_eq!(dropped, vec!["a".to_string()]);
     }
 
@@ -220,11 +237,17 @@ mod tests {
         let timelines = device_timelines(&[old, mid, new]);
 
         let ten = timelines.iter().find(|t| t.ip == "192.168.1.10").unwrap();
-        assert_eq!((ten.first_seen, ten.last_seen, ten.appearances), (100, 300, 3));
+        assert_eq!(
+            (ten.first_seen, ten.last_seen, ten.appearances),
+            (100, 300, 3)
+        );
 
         // Only ever seen once, then gone.
         let eleven = timelines.iter().find(|t| t.ip == "192.168.1.11").unwrap();
-        assert_eq!((eleven.first_seen, eleven.last_seen, eleven.appearances), (100, 100, 1));
+        assert_eq!(
+            (eleven.first_seen, eleven.last_seen, eleven.appearances),
+            (100, 100, 1)
+        );
 
         // New device appearing only in the newest snapshot.
         let ninety_nine = timelines.iter().find(|t| t.ip == "192.168.1.99").unwrap();
