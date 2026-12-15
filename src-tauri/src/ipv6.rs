@@ -208,8 +208,10 @@ fn interface_index(name: &str) -> Option<u32> {
         // Discovery records the adapter's FriendlyName, so match that first to
         // keep interface identity stable from discovery through probe
         // construction; AdapterName is a secondary match for robustness.
+        // windows-sys types FriendlyName as PWSTR and AdapterName as PSTR
+        // (legacy ANSI), so compare each against its own string decoder.
         let matches =
-            wide_matches(adapter.FriendlyName, name) || wide_matches(adapter.AdapterName, name);
+            wide_matches(adapter.FriendlyName, name) || narrow_matches(adapter.AdapterName, name);
         if matches && adapter.Ipv6IfIndex != 0 {
             result = Some(adapter.Ipv6IfIndex);
             break;
@@ -244,6 +246,28 @@ fn wide_matches(ptr: *const u16, name: &str) -> bool {
     }
 }
 
+/// Case-insensitive compare of a NUL-terminated ANSI string (PSTR) against
+/// `name`. The legacy AdapterName field uses the system ANSI code page;
+/// ASCII adapters decode cleanly, lossy UTF-8 decoding handles the rest.
+#[cfg(windows)]
+fn narrow_matches(ptr: *const i8, name: &str) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
+    // SAFETY: Windows guarantees the ANSI string is NUL-terminated within
+    // the adapter buffer; the cap guards corrupt data.
+    let mut len = 0usize;
+    unsafe {
+        while *ptr.add(len) != 0 {
+            len += 1;
+            if len > 1024 {
+                break;
+            }
+        }
+        String::from_utf8_lossy(std::slice::from_raw_parts(ptr as *const u8, len))
+            .eq_ignore_ascii_case(name)
+    }
+}
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios", windows)))]
 fn interface_index(_name: &str) -> Option<u32> {
     // Unsupported platform: link-local probes carry scope 0 and manual prefix
