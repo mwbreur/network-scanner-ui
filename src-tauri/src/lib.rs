@@ -924,12 +924,13 @@ async fn bounded_enrich<T, R: Send + 'static>(
     let mut stop_tick = tokio::time::interval(Duration::from_millis(50));
     while !tasks.is_empty() {
         tokio::select! {
-            joined = tasks.join_next() => match joined {
+            joined = tasks.join_next() => {
                 // Outer Ok: task finished without panicking; inner Ok: the
                 // enrichment job itself produced a result. Anything else
                 // (abort, crash) is dropped - enrichment is best-effort.
-                Some(Ok(Ok(value))) => results.push(value),
-                _ => {}
+                if let Some(Ok(Ok(value))) = joined {
+                    results.push(value);
+                }
             },
             _ = stop_tick.tick() => {
                 if stopped() {
@@ -1078,7 +1079,7 @@ mod tests {
         )
         .unwrap();
         let state = read_state_with_migration(&primary, &legacy).unwrap();
-        assert!(state.contains_key("10.0.0.9") == false);
+        assert!(!state.contains_key("10.0.0.9"));
         assert!(state.contains_key("10.0.0.1"));
 
         // Neither exists: empty map, no error.
