@@ -128,14 +128,19 @@ pub fn reverse_dns_name(addr: Ipv6Addr) -> String {
 
 /// Socket address for probing; scope id attached for link-local (Linux/Windows
 /// accept "%iface" via the OS resolver for in6_addr scope when provided this way).
-pub fn probe_addr(addr: Ipv6Addr, port: u16, interface: Option<&str>) -> Result<SocketAddr, String> {
+pub fn probe_addr(
+    addr: Ipv6Addr,
+    port: u16,
+    interface: Option<&str>,
+) -> Result<SocketAddr, String> {
     let scope_id = match interface.filter(|name| !name.is_empty()) {
-        Some(name) if classify_prefix(addr) == "link-local" => {
-            interface_index(name).ok_or_else(|| format!("Could not resolve IPv6 interface scope '{name}'"))?
-        }
+        Some(name) if classify_prefix(addr) == "link-local" => interface_index(name)
+            .ok_or_else(|| format!("Could not resolve IPv6 interface scope '{name}'"))?,
         _ => 0,
     };
-    Ok(SocketAddr::V6(std::net::SocketAddrV6::new(addr, port, 0, scope_id)))
+    Ok(SocketAddr::V6(std::net::SocketAddrV6::new(
+        addr, port, 0, scope_id,
+    )))
 }
 
 #[cfg(target_os = "linux")]
@@ -153,10 +158,96 @@ fn interface_index(name: &str) -> Option<u32> {
     crate::ipv6_discover_bsd::if_nametoindex(name)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios")))]
+// Windows: resolve an adapter name (as returned by discovery, which records
+// the adapter's FriendlyName) to its IPv6 interface index (Ipv6IfIndex) via
+// GetAdaptersAddresses, so probe_addr() can set SocketAddrV6.scope_id for
+// link-local scans (issue #39).
+#[cfg(windows)]
+fn interface_index(name: &str) -> Option<u32> {
+    use windows_sys::Win32::Foundation::ERROR_BUFFER_OVERFLOW;
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
+    };
+
+    const INITIAL_SIZE: usize = 15_000;
+    let mut size: u32 = INITIAL_SIZE as u32;
+    let mut buffer: Vec<u8> = vec![0u8; INITIAL_SIZE];
+
+    // Standard two-call buffer dance (same pattern as ipv6_discover_windows):
+    // the first call reports ERROR_BUFFER_OVERFLOW plus the size Windows
+    // needs, then the real query runs. Flags 0 == AF_UNSPEC: enumerate every
+    // adapter so the name match does not depend on address family.
+    let last_error = loop {
+        // SAFETY: buffer is at least `size` bytes; the API writes only within
+        // it and updates *size when the buffer is too small.
+        let err = unsafe {
+            GetAdaptersAddresses(
+                0, // AF_UNSPEC
+                0, // no flags: include all adapters
+                std::ptr::null(),
+                buffer.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                &mut size,
+            )
+        };
+        if err != ERROR_BUFFER_OVERFLOW {
+            break err;
+        }
+        if size as usize <= INITIAL_SIZE || size > 4 * 1024 * 1024 {
+            return None; // degenerate size report: give up safely
+        }
+        buffer = vec![0u8; size as usize];
+    };
+    if last_error != 0 {
+        return None;
+    }
+
+    // SAFETY: buffer holds a valid adapter chain terminated by a null Next.
+    let mut adapter = unsafe { &*(buffer.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH) };
+    let mut result = None;
+    loop {
+        // Discovery records the adapter's FriendlyName, so match that first to
+        // keep interface identity stable from discovery through probe
+        // construction; AdapterName is a secondary match for robustness.
+        let matches =
+            wide_matches(adapter.FriendlyName, name) || wide_matches(adapter.AdapterName, name);
+        if matches && adapter.Ipv6IfIndex != 0 {
+            result = Some(adapter.Ipv6IfIndex);
+            break;
+        }
+        if adapter.Next.is_null() {
+            break;
+        }
+        adapter = unsafe { &*adapter.Next };
+    }
+    result
+}
+
+/// Case-insensitive compare of a NUL-terminated wide string (PWSTR) against
+/// `name`. Adapter display names are ASCII in practice, so ASCII case folding
+/// is enough; the length cap guards corrupt data.
+#[cfg(windows)]
+fn wide_matches(ptr: *const u16, name: &str) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
+    // SAFETY: Windows guarantees these wide strings are NUL-terminated within
+    // the adapter buffer; the cap guards corrupt data.
+    let mut len = 0usize;
+    unsafe {
+        while *ptr.add(len) != 0 {
+            len += 1;
+            if len > 1024 {
+                break;
+            }
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len)).eq_ignore_ascii_case(name)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios", windows)))]
 fn interface_index(_name: &str) -> Option<u32> {
-    // Windows link-local scope resolution is not wired yet; manual prefix
-    // entry remains available (issue #36 documented limitation).
+    // Unsupported platform: link-local probes carry scope 0 and manual prefix
+    // entry remains available.
     None
 }
 
@@ -196,16 +287,23 @@ fn discover_linux() -> Vec<DiscoveredPrefix> {
     let mut unique: BTreeMap<(String, String), DiscoveredPrefix> = BTreeMap::new();
     for line in raw.lines() {
         let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() < 6 || cols[0].len() != 32 || !cols[0].bytes().all(|b| b.is_ascii_hexdigit()) {
+        if cols.len() < 6 || cols[0].len() != 32 || !cols[0].bytes().all(|b| b.is_ascii_hexdigit())
+        {
             continue;
         }
-        let Some(addr) = from_str_hex32(cols[0]) else { continue; };
+        let Some(addr) = from_str_hex32(cols[0]) else {
+            continue;
+        };
         if addr.is_loopback() || addr.is_unspecified() || addr.is_multicast() {
             continue;
         }
         // /proc/net/if_inet6 stores the prefix length as hexadecimal.
-        let Ok(len) = u8::from_str_radix(cols[2], 16) else { continue; };
-        if !(1..=128).contains(&len) { continue; }
+        let Ok(len) = u8::from_str_radix(cols[2], 16) else {
+            continue;
+        };
+        if !(1..=128).contains(&len) {
+            continue;
+        }
         let iface = cols[5].to_string();
         let network = Ipv6Addr::from(mask_addr(u128::from(addr), len));
         let key = (format!("{network}/{len}"), iface.clone());
@@ -224,50 +322,6 @@ fn discover_linux() -> Vec<DiscoveredPrefix> {
 }
 
 #[cfg(target_os = "linux")]
-fn extract_prefix_linux(line: &str, iface: &str) -> Option<DiscoveredPrefix> {
-    // Try `ip -6 addr` style parsing of if_inet6 first: columns are
-    // 32-hex-digit address, prefsrc, prefixlen, scope, flags, ...
-    let cols: Vec<&str> = line.split_whitespace().collect();
-    if cols.len() >= 6 && cols[0].len() == 32 && cols[0].chars().all(|c| c.is_ascii_hexdigit()) {
-        let addr = from_str_hex32(cols[0])?;
-        let len: u8 = cols[2].parse().ok()?;
-        let scope = classify_prefix(addr).to_string();
-        let (first, last) = sample_range(addr, len);
-        return Some(DiscoveredPrefix {
-            prefix: format!("{}/{}", addr, len),
-            sample_first: first,
-            sample_last: last,
-            scope,
-            interface: Some(iface.to_string()),
-            total_addrs: 1u128 << (128 - len),
-        });
-    }
-    // addr_info file lines look like: local fe80::1 prefix_len 64 ... family inet6
-    // (kernel dumps the file as a single blob; also accept ifaddrs-style text.)
-    let tokens: Vec<&str> = line.split_whitespace().collect();
-    for (i, tok) in tokens.iter().enumerate() {
-        if let Ok(addr) = tok.parse::<Ipv6Addr>() {
-            // Look ahead for a prefix_len / plen marker.
-            let len = tokens
-                .get(i + 1..)
-                .and_then(|rest| rest.windows(2).find_map(|w| if w[0].ends_with("prefix_len") || w[0] == "plen" { w[1].parse().ok() } else { None }));
-            if let Some(len) = len {
-                let scope = classify_prefix(addr).to_string();
-                let (first, last) = sample_range(addr, len);
-                return Some(DiscoveredPrefix {
-                    prefix: format!("{}/{}", addr, len),
-                    sample_first: first,
-                    sample_last: last,
-                    scope,
-                    interface: Some(iface.to_string()),
-                    total_addrs: 1u128 << (128 - len),
-                });
-            }
-        }
-    }
-    None
-}
-
 #[cfg(target_os = "linux")]
 fn from_str_hex32(hex: &str) -> Option<Ipv6Addr> {
     if hex.len() != 32 {
@@ -302,14 +356,20 @@ mod tests {
         assert!(parse_prefix("fd00::").is_err());
         assert!(parse_prefix("fd00::/0").is_err());
         assert!(parse_prefix("fd00::/129").is_err());
-        assert!(parse_prefix("192.168.1.0/24").is_err(), "v4 prefix text must be rejected here");
+        assert!(
+            parse_prefix("192.168.1.0/24").is_err(),
+            "v4 prefix text must be rejected here"
+        );
     }
 
     #[test]
     fn classifies_scopes() {
         assert_eq!(classify_prefix("fe80::1".parse().unwrap()), "link-local");
         assert_eq!(classify_prefix("fd12::1".parse().unwrap()), "ula");
-        assert_eq!(classify_prefix("2001:4860:4860::8888".parse().unwrap()), "global");
+        assert_eq!(
+            classify_prefix("2001:4860:4860::8888".parse().unwrap()),
+            "global"
+        );
         assert_eq!(classify_prefix("ff02::1".parse().unwrap()), "multicast");
     }
 
@@ -341,7 +401,10 @@ mod tests {
             format!("1.{}8.b.d.0.1.0.0.2.ip6.arpa", "0.".repeat(23))
         );
         // All-zeros address: 32 zero nibbles.
-        assert_eq!(reverse_dns_name(Ipv6Addr::UNSPECIFIED), format!("{}{}", "0.".repeat(32), "ip6.arpa"));
+        assert_eq!(
+            reverse_dns_name(Ipv6Addr::UNSPECIFIED),
+            format!("{}{}", "0.".repeat(32), "ip6.arpa")
+        );
     }
 
     #[test]
@@ -350,7 +413,11 @@ mod tests {
         assert_eq!(format_with_scope(ll, Some("eth0")), "fe80::1%eth0");
         assert_eq!(format_with_scope(ll, None), "fe80::1");
         let global: Ipv6Addr = "2001:db8::1".parse().unwrap();
-        assert_eq!(format_with_scope(global, Some("eth0")), "2001:db8::1", "scope only applies to link-local");
+        assert_eq!(
+            format_with_scope(global, Some("eth0")),
+            "2001:db8::1",
+            "scope only applies to link-local"
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -361,7 +428,10 @@ mod tests {
         let addr = from_str_hex32(cols[0]).unwrap();
         let len = u8::from_str_radix(cols[2], 16).unwrap();
         assert_eq!(len, 64);
-        assert_eq!(Ipv6Addr::from(mask_addr(u128::from(addr), len)).to_string(), "fe80::");
+        assert_eq!(
+            Ipv6Addr::from(mask_addr(u128::from(addr), len)).to_string(),
+            "fe80::"
+        );
         assert_eq!(cols[5], "eth0");
     }
 
@@ -375,7 +445,13 @@ mod tests {
         }
         let addr: Ipv6Addr = "fe80::1".parse().unwrap();
         let socket = probe_addr(addr, 443, Some("lo")).unwrap();
-        assert_eq!(match socket { SocketAddr::V6(v6) => v6.scope_id(), _ => panic!("expected IPv6 socket") }, 1);
+        assert_eq!(
+            match socket {
+                SocketAddr::V6(v6) => v6.scope_id(),
+                _ => panic!("expected IPv6 socket"),
+            },
+            1
+        );
     }
 
     #[test]
@@ -383,7 +459,39 @@ mod tests {
         let a = probe_addr("2001:db8::1".parse().unwrap(), 443, None).unwrap();
         assert!(a.is_ipv6());
         assert_eq!(a.port(), 443);
-        assert_eq!(match a { SocketAddr::V6(v6) => v6.scope_id(), _ => panic!("expected IPv6 socket") }, 0);
+        assert_eq!(
+            match a {
+                SocketAddr::V6(v6) => v6.scope_id(),
+                _ => panic!("expected IPv6 socket"),
+            },
+            0
+        );
+    }
+
+    // Windows runtime checks for issue #39 (compile-only CI is insufficient;
+    // these execute on the Windows CI runner).
+    #[cfg(windows)]
+    #[test]
+    fn windows_unknown_adapter_name_resolves_to_none() {
+        // An unknown name must not fabricate a scope id.
+        assert!(interface_index("NoSuchAdapter-000000").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_link_local_probe_fails_cleanly_for_unknown_scope() {
+        let addr: Ipv6Addr = "fe80::1".parse().unwrap();
+        assert!(probe_addr(addr, 443, Some("NoSuchAdapter-000000")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wide_matches_compares_case_insensitively_and_handles_null() {
+        let wide: Vec<u16> = "Ethernet 3".encode_utf16().chain([0u16]).collect();
+        assert!(wide_matches(wide.as_ptr(), "ethernet 3"));
+        assert!(wide_matches(wide.as_ptr(), "Ethernet 3"));
+        assert!(!wide_matches(wide.as_ptr(), "Wi-Fi"));
+        assert!(!wide_matches(std::ptr::null(), "ethernet 3"));
     }
 }
 
@@ -417,12 +525,9 @@ pub async fn scan_prefix(
     };
     for addr in hosts {
         let iface = link_local_interface.as_deref();
-        match probe_host(addr, ports, timeout_ms, iface).await {
-            Some(mut info) => {
-                info.hostname = reverse_lookup(addr).await;
-                found.push((format_with_scope(addr, iface), info));
-            }
-            None => {}
+        if let Some(mut info) = probe_host(addr, ports, timeout_ms, iface).await {
+            info.hostname = reverse_lookup(addr).await;
+            found.push((format_with_scope(addr, iface), info));
         }
     }
     Ok(found)
@@ -431,14 +536,25 @@ pub async fn scan_prefix(
 /// Best-effort interface name for link-local scoping. Uses the platform
 /// discovery path (sysfs on Linux, getifaddrs on macOS, GetAdaptersAddresses
 /// on Windows) so link-local scans are scoped on every supported OS.
-fn interface_for_linklocal(network: &Ipv6Addr, requested_interface: Option<&str>) -> Option<String> {
+fn interface_for_linklocal(
+    network: &Ipv6Addr,
+    requested_interface: Option<&str>,
+) -> Option<String> {
     {
         let wanted = u128::from(*network);
         let mut matched: Option<String> = None;
         for prefix in discover_interfaces() {
-            if prefix.scope != "link-local" { continue; }
-            if requested_interface.is_some_and(|requested| prefix.interface.as_deref() != Some(requested)) { continue; }
-            let Ok((candidate, len)) = parse_prefix(&prefix.prefix) else { continue; };
+            if prefix.scope != "link-local" {
+                continue;
+            }
+            if requested_interface
+                .is_some_and(|requested| prefix.interface.as_deref() != Some(requested))
+            {
+                continue;
+            }
+            let Ok((candidate, len)) = parse_prefix(&prefix.prefix) else {
+                continue;
+            };
             if mask_addr(wanted, len) == u128::from(candidate) {
                 if requested_interface.is_none() && matched.is_some() {
                     // A manually entered link-local prefix may exist on more
@@ -448,12 +564,17 @@ fn interface_for_linklocal(network: &Ipv6Addr, requested_interface: Option<&str>
                 matched = prefix.interface;
             }
         }
-        return matched;
+        matched
     }
 }
 
 /// TCP-probe one host across the port list (shared timeout with IPv4 scanner).
-async fn probe_host(addr: Ipv6Addr, ports: &[u16], timeout_ms: u64, interface: Option<&str>) -> Option<crate::HostInfo> {
+async fn probe_host(
+    addr: Ipv6Addr,
+    ports: &[u16],
+    timeout_ms: u64,
+    interface: Option<&str>,
+) -> Option<crate::HostInfo> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut open_ports = vec![];
     let mut services = std::collections::HashMap::new();
@@ -464,22 +585,43 @@ async fn probe_host(addr: Ipv6Addr, ports: &[u16], timeout_ms: u64, interface: O
         if let Ok(Ok(mut stream)) = tokio::time::timeout(
             Duration::from_millis(timeout_ms),
             tokio::net::TcpStream::connect(sa),
-        ).await {
+        )
+        .await
+        {
             open_ports.push(port);
             let latency = started.elapsed().as_millis() as u64;
             min_latency = Some(min_latency.map_or(latency, |m| m.min(latency)));
             if port == 80 || port == 8080 {
-                let _ = stream.write_all(b"HEAD / HTTP/1.0\r\nHost: scanner\r\n\r\n").await;
+                let _ = stream
+                    .write_all(b"HEAD / HTTP/1.0\r\nHost: scanner\r\n\r\n")
+                    .await;
             }
             let mut buf = [0u8; 128];
             match tokio::time::timeout(Duration::from_millis(250), stream.read(&mut buf)).await {
-                Ok(Ok(0)) => { services.insert(port.to_string(), "Connected (No structural banner returned)".to_string()); }
-                Ok(Ok(n)) => { services.insert(port.to_string(), crate::parse_banner_details(port, &String::from_utf8_lossy(&buf[..n]))); }
-                _ => { services.insert(port.to_string(), "Connected (Probe response timeout)".to_string()); }
+                Ok(Ok(0)) => {
+                    services.insert(
+                        port.to_string(),
+                        "Connected (No structural banner returned)".to_string(),
+                    );
+                }
+                Ok(Ok(n)) => {
+                    services.insert(
+                        port.to_string(),
+                        crate::parse_banner_details(port, &String::from_utf8_lossy(&buf[..n])),
+                    );
+                }
+                _ => {
+                    services.insert(
+                        port.to_string(),
+                        "Connected (Probe response timeout)".to_string(),
+                    );
+                }
             }
         }
     }
-    if open_ports.is_empty() { return None; }
+    if open_ports.is_empty() {
+        return None;
+    }
     Some(crate::HostInfo {
         open_ports,
         services,

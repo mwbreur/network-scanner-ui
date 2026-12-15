@@ -4,9 +4,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::net::TcpStream;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 mod discovery;
 mod dns;
@@ -46,7 +46,10 @@ fn legacy_state_file() -> PathBuf {
 
 /// Read a saved host map from `primary`, falling back to `legacy` (migrating
 /// it to `primary` when it exists). Missing files yield an empty map.
-fn read_state_with_migration(primary: &Path, legacy: &Path) -> Result<HashMap<String, HostInfo>, String> {
+fn read_state_with_migration(
+    primary: &Path,
+    legacy: &Path,
+) -> Result<HashMap<String, HostInfo>, String> {
     let mut path = primary;
     if !path.exists() {
         if legacy.exists() {
@@ -157,14 +160,20 @@ fn validate_ports(ports: Option<Vec<u16>>) -> Result<Vec<u16>, String> {
 }
 
 /// Validate scan controls supplied by a profile or the frontend.
-fn validate_scan_limits(timeout_ms: Option<u64>, concurrency: Option<usize>) -> Result<(u64, usize), String> {
+fn validate_scan_limits(
+    timeout_ms: Option<u64>,
+    concurrency: Option<usize>,
+) -> Result<(u64, usize), String> {
     let timeout = timeout_ms.unwrap_or(150);
     if !(50..=10_000).contains(&timeout) {
         return Err("Scan timeout must be 50-10000 ms".to_string());
     }
     let parallel = concurrency.unwrap_or(MAX_CONCURRENT_HOSTS);
     if parallel == 0 || parallel > profiles::MAX_CONCURRENCY {
-        return Err(format!("Scan concurrency must be 1-{}", profiles::MAX_CONCURRENCY));
+        return Err(format!(
+            "Scan concurrency must be 1-{}",
+            profiles::MAX_CONCURRENCY
+        ));
     }
     Ok((timeout, parallel))
 }
@@ -182,7 +191,9 @@ fn parse_subnet_prefix(subnet: Option<&str>, local: Ipv4Addr) -> Result<[u8; 3],
     }
     let parts: Vec<&str> = base.split('.').collect();
     if parts.len() != 3 && parts.len() != 4 {
-        return Err(format!("Subnet '{raw}' must look like 192.168.1 or 192.168.1.0/24"));
+        return Err(format!(
+            "Subnet '{raw}' must look like 192.168.1 or 192.168.1.0/24"
+        ));
     }
     let mut prefix = [0u8; 3];
     for (i, slot) in prefix.iter_mut().enumerate() {
@@ -202,7 +213,12 @@ fn parse_subnet_prefix(subnet: Option<&str>, local: Ipv4Addr) -> Result<[u8; 3],
 
 fn parse_banner_details(port: u16, raw_str: &str) -> String {
     if raw_str.contains("SSH-") {
-        return raw_str.lines().next().unwrap_or("SSH Daemon").trim().to_string();
+        return raw_str
+            .lines()
+            .next()
+            .unwrap_or("SSH Daemon")
+            .trim()
+            .to_string();
     }
     if raw_str.contains("HTTP/") {
         for line in raw_str.lines() {
@@ -228,7 +244,9 @@ async fn scan_host(ip: Ipv4Addr, ports: &[u16], timeout_ms: u64) -> Option<(Stri
         let addr = SocketAddr::new(IpAddr::V4(ip), port);
 
         let connect_started = Instant::now();
-        if let Ok(Ok(mut stream)) = tokio::time::timeout(Duration::from_millis(timeout_ms), TcpStream::connect(&addr)).await {
+        if let Ok(Ok(mut stream)) =
+            tokio::time::timeout(Duration::from_millis(timeout_ms), TcpStream::connect(&addr)).await
+        {
             open_ports.push(port);
             let latency = connect_started.elapsed().as_millis() as u64;
             min_latency_ms = Some(min_latency_ms.map_or(latency, |m| m.min(latency)));
@@ -237,20 +255,33 @@ async fn scan_host(ip: Ipv4Addr, ports: &[u16], timeout_ms: u64) -> Option<(Stri
             // the previous literal-newline form embedded source indentation into the
             // request, and 443 is TLS so a plaintext HEAD there yields garbage.
             if port == 80 || port == 8080 {
-                let _ = stream.write_all(b"HEAD / HTTP/1.0\r\nHost: scanner\r\n\r\n").await;
+                let _ = stream
+                    .write_all(b"HEAD / HTTP/1.0\r\nHost: scanner\r\n\r\n")
+                    .await;
             }
 
             let mut banner_buffer = [0u8; 128];
-            if let Ok(Ok(bytes_read)) = tokio::time::timeout(Duration::from_millis(timeout_ms), stream.read(&mut banner_buffer)).await {
+            if let Ok(Ok(bytes_read)) = tokio::time::timeout(
+                Duration::from_millis(timeout_ms),
+                stream.read(&mut banner_buffer),
+            )
+            .await
+            {
                 if bytes_read > 0 {
                     let raw_banner = String::from_utf8_lossy(&banner_buffer[..bytes_read]);
                     let clean_banner = parse_banner_details(port, &raw_banner);
                     services.insert(port.to_string(), clean_banner);
                 } else {
-                    services.insert(port.to_string(), "Connected (No structural banner returned)".to_string());
+                    services.insert(
+                        port.to_string(),
+                        "Connected (No structural banner returned)".to_string(),
+                    );
                 }
             } else {
-                services.insert(port.to_string(), "Connected (Probe response timeout)".to_string());
+                services.insert(
+                    port.to_string(),
+                    "Connected (Probe response timeout)".to_string(),
+                );
             }
         }
     }
@@ -277,16 +308,16 @@ async fn scan_host(ip: Ipv4Addr, ports: &[u16], timeout_ms: u64) -> Option<(Stri
 /// can show what will happen before anything is sent on the wire.
 #[tauri::command]
 fn preflight_scan_profile(profile_json: String) -> Result<profiles::PreflightSummary, String> {
-    let profile: profiles::ScanProfile = serde_json::from_str(&profile_json)
-        .map_err(|e| format!("Invalid profile JSON: {e}"))?;
+    let profile: profiles::ScanProfile =
+        serde_json::from_str(&profile_json).map_err(|e| format!("Invalid profile JSON: {e}"))?;
     profiles::preflight(&profile, get_local_ip())
 }
 
 /// Validate a profile without scanning (used by the profile editor).
 #[tauri::command]
 fn validate_scan_profile(profile_json: String) -> Result<profiles::ScanProfile, String> {
-    let profile: profiles::ScanProfile = serde_json::from_str(&profile_json)
-        .map_err(|e| format!("Invalid profile JSON: {e}"))?;
+    let profile: profiles::ScanProfile =
+        serde_json::from_str(&profile_json).map_err(|e| format!("Invalid profile JSON: {e}"))?;
     profiles::validate_profile(&profile)
 }
 
@@ -462,19 +493,24 @@ async fn start_scan(
         if ip == &local_ip_str || current_state.contains_key(ip) {
             continue;
         }
-        let Ok(addr) = ip.parse::<Ipv4Addr>() else { continue };
+        let Ok(addr) = ip.parse::<Ipv4Addr>() else {
+            continue;
+        };
         if !target_set.contains(&addr) {
             continue; // outside the scanned scope
         }
-        current_state.insert(ip.clone(), HostInfo {
-            open_ports: vec![],
-            services: HashMap::new(),
-            hostname: None,
-            mac: Some(mac.clone()),
-            tls: None,
-            latency_ms: None,
-            vendor: None,
-        });
+        current_state.insert(
+            ip.clone(),
+            HostInfo {
+                open_ports: vec![],
+                services: HashMap::new(),
+                hostname: None,
+                mac: Some(mac.clone()),
+                tls: None,
+                latency_ms: None,
+                vendor: None,
+            },
+        );
     }
 
     // Attribute vendors from MAC OUI prefixes (best-effort; unknown -> None).
@@ -609,9 +645,12 @@ fn load_retention(app: &AppHandle) -> usize {
 /// `snapshots::Snapshot` produced by the frontend (which knows the scan
 /// outcome: complete / cancelled / failed).
 #[tauri::command]
-fn save_snapshot(app: AppHandle, snapshot_json: String) -> Result<snapshots::SnapshotSummary, String> {
-    let snapshot: snapshots::Snapshot = serde_json::from_str(&snapshot_json)
-        .map_err(|e| format!("Invalid snapshot JSON: {e}"))?;
+fn save_snapshot(
+    app: AppHandle,
+    snapshot_json: String,
+) -> Result<snapshots::SnapshotSummary, String> {
+    let snapshot: snapshots::Snapshot =
+        serde_json::from_str(&snapshot_json).map_err(|e| format!("Invalid snapshot JSON: {e}"))?;
     if snapshot.hosts.len() != snapshot.host_count {
         return Err("Snapshot host_count does not match the host map".to_string());
     }
@@ -648,8 +687,12 @@ fn list_snapshot_files(dir: &Path) -> Result<Vec<snapshots::SnapshotSummary>, St
         Err(_) => return Ok(out),
     };
     for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else { continue; };
-        if !file_type.is_file() { continue; } // do not follow snapshot symlinks
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        } // do not follow snapshot symlinks
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
@@ -678,11 +721,13 @@ fn list_snapshots(app: AppHandle) -> Result<Vec<snapshots::SnapshotSummary>, Str
 #[tauri::command]
 fn load_snapshot(app: AppHandle, id: String) -> Result<snapshots::Snapshot, String> {
     let path = snapshots::snapshot_path(&snapshots::snapshots_dir(&app), &id)?;
-    let metadata = std::fs::symlink_metadata(&path).map_err(|e| format!("Snapshot '{id}' not found: {e}"))?;
+    let metadata =
+        std::fs::symlink_metadata(&path).map_err(|e| format!("Snapshot '{id}' not found: {e}"))?;
     if !metadata.file_type().is_file() {
         return Err(format!("Snapshot '{id}' is not a regular file"));
     }
-    let raw = std::fs::read_to_string(&path).map_err(|e| format!("Snapshot '{id}' not found: {e}"))?;
+    let raw =
+        std::fs::read_to_string(&path).map_err(|e| format!("Snapshot '{id}' not found: {e}"))?;
     serde_json::from_str(&raw).map_err(|e| format!("Corrupt snapshot '{id}': {e}"))
 }
 
@@ -699,8 +744,12 @@ fn snapshot_device_timelines(app: AppHandle) -> Result<Vec<snapshots::DeviceTime
     let mut full: Vec<snapshots::Snapshot> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
-            let Ok(file_type) = entry.file_type() else { continue; };
-            if !file_type.is_file() { continue; } // do not follow snapshot symlinks
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_file() {
+                continue;
+            } // do not follow snapshot symlinks
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
@@ -735,7 +784,10 @@ async fn fingerprint_host_cmd(
     community: Option<String>,
 ) -> Result<fingerprint::FingerprintReport, String> {
     let state = read_state_with_migration(&state_file_for(&app), &legacy_state_file())?;
-    let info = state.get(&ip).cloned().ok_or_else(|| format!("host {ip} not in inventory"))?;
+    let info = state
+        .get(&ip)
+        .cloned()
+        .ok_or_else(|| format!("host {ip} not in inventory"))?;
     let community = community.unwrap_or_else(|| "public".to_string());
     Ok(fingerprint::analyze(&ip, &info, use_snmp.unwrap_or(false), &community).await)
 }
@@ -808,8 +860,14 @@ mod tests {
 
     #[test]
     fn scan_limits_apply_defaults_and_reject_out_of_range_values() {
-        assert_eq!(validate_scan_limits(None, None).unwrap(), (150, MAX_CONCURRENT_HOSTS));
-        assert_eq!(validate_scan_limits(Some(300), Some(12)).unwrap(), (300, 12));
+        assert_eq!(
+            validate_scan_limits(None, None).unwrap(),
+            (150, MAX_CONCURRENT_HOSTS)
+        );
+        assert_eq!(
+            validate_scan_limits(Some(300), Some(12)).unwrap(),
+            (300, 12)
+        );
         assert!(validate_scan_limits(Some(49), Some(12)).is_err());
         assert!(validate_scan_limits(Some(10_001), Some(12)).is_err());
         assert!(validate_scan_limits(Some(300), Some(0)).is_err());
@@ -823,17 +881,28 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let primary = dir.join("nested").join(STATE_FILE);
         let legacy = dir.join(STATE_FILE);
-        std::fs::write(&legacy, r#"{"192.168.1.1": {"open_ports": [80], "services": {}}}"#).unwrap();
+        std::fs::write(
+            &legacy,
+            r#"{"192.168.1.1": {"open_ports": [80], "services": {}}}"#,
+        )
+        .unwrap();
 
         // No primary yet: the legacy file is adopted and read.
         let state = read_state_with_migration(&primary, &legacy).unwrap();
         assert_eq!(state.len(), 1);
         assert!(state.contains_key("192.168.1.1"));
-        assert!(primary.exists(), "migration should have written the primary file");
+        assert!(
+            primary.exists(),
+            "migration should have written the primary file"
+        );
 
         // Both exist: primary wins.
         std::fs::write(&legacy, "{}").unwrap();
-        std::fs::write(&primary, r#"{"10.0.0.1": {"open_ports": [], "services": {}}}"#).unwrap();
+        std::fs::write(
+            &primary,
+            r#"{"10.0.0.1": {"open_ports": [], "services": {}}}"#,
+        )
+        .unwrap();
         let state = read_state_with_migration(&primary, &legacy).unwrap();
         assert!(state.contains_key("10.0.0.9") == false);
         assert!(state.contains_key("10.0.0.1"));

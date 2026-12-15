@@ -54,8 +54,10 @@ pub async fn inspect_cert(ip: std::net::Ipv4Addr, port: u16) -> Option<TlsInfo> 
     .ok()?;
 
     let (_, conn) = tls_stream.get_ref();
-    let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
-        conn.peer_certificates().map(<[rustls::pki_types::CertificateDer<'static>]>::to_vec).unwrap_or_default();
+    let certs: Vec<rustls::pki_types::CertificateDer<'static>> = conn
+        .peer_certificates()
+        .map(<[rustls::pki_types::CertificateDer<'static>]>::to_vec)
+        .unwrap_or_default();
     let leaf = certs.first()?;
 
     let (not_before, not_after) = parse_validity(leaf.as_ref())?;
@@ -148,10 +150,7 @@ fn parse_validity(der: &[u8]) -> Option<(i64, i64)> {
     let (validity, _) = certificate_fields(der)?;
     let (tag1, before, rest) = read_tlv(validity)?;
     let (tag2, after, tail) = read_tlv(rest)?;
-    if !matches!(tag1, 0x17 | 0x18)
-        || !matches!(tag2, 0x17 | 0x18)
-        || !tail.is_empty()
-    {
+    if !matches!(tag1, 0x17 | 0x18) || !matches!(tag2, 0x17 | 0x18) || !tail.is_empty() {
         return None;
     }
     let not_before = parse_time(before)?;
@@ -185,8 +184,10 @@ fn parse_time(raw: &[u8]) -> Option<i64> {
     let hour: i64 = rest.get(4..6)?.parse().ok()?;
     let minute: i64 = rest.get(6..8)?.parse().ok()?;
     let second: i64 = rest.get(8..10)?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(0..=23).contains(&hour)
-        || !(0..=59).contains(&minute) || !(0..=59).contains(&second)
+    if !(1..=12).contains(&month)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
     {
         return None;
     }
@@ -221,13 +222,17 @@ fn render_subject(der: &[u8]) -> String {
     const OID_CN: &[u8] = &[0x55, 0x04, 0x03];
     let mut rdns = subject;
     while !rdns.is_empty() {
-        let Some((tag, set, rest)) = read_tlv(rdns) else { break };
+        let Some((tag, set, rest)) = read_tlv(rdns) else {
+            break;
+        };
         if tag != 0x31 {
             break;
         }
         let mut attributes = set;
         while !attributes.is_empty() {
-            let Some((tag, attribute, next_attribute)) = read_tlv(attributes) else { break };
+            let Some((tag, attribute, next_attribute)) = read_tlv(attributes) else {
+                break;
+            };
             if tag != 0x30 {
                 break;
             }
@@ -237,13 +242,16 @@ fn render_subject(der: &[u8]) -> String {
                         let text = match value_tag {
                             0x0c | 0x13 | 0x16 => String::from_utf8_lossy(value).into_owned(),
                             0x1e if value.len() % 2 == 0 => {
-                                let units = value.chunks_exact(2)
+                                let units = value
+                                    .chunks_exact(2)
                                     .map(|pair| u16::from_be_bytes([pair[0], pair[1]]));
                                 String::from_utf16_lossy(&units.collect::<Vec<_>>())
                             }
                             _ => String::new(),
                         };
-                        if !text.is_empty() && text.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+                        if !text.is_empty()
+                            && text.chars().all(|c| c.is_ascii_graphic() || c == ' ')
+                        {
                             return format!("CN={text}");
                         }
                     }

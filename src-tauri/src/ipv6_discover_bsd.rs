@@ -75,7 +75,11 @@ pub fn discover() -> Vec<DiscoveredPrefix> {
         // SAFETY: node is a live ifaddrs entry for as long as the chain walk.
         let entry = unsafe { &*node };
         if entry.ifa_addr.is_null() || entry.ifa_name.is_null() {
-            cur = if entry.ifa_next.is_null() { None } else { Some(entry.ifa_next) };
+            cur = if entry.ifa_next.is_null() {
+                None
+            } else {
+                Some(entry.ifa_next)
+            };
             continue;
         }
         let family = unsafe { (*entry.ifa_addr).sa_family };
@@ -97,7 +101,11 @@ pub fn discover() -> Vec<DiscoveredPrefix> {
                 }
             }
         }
-        cur = if entry.ifa_next.is_null() { None } else { Some(entry.ifa_next) };
+        cur = if entry.ifa_next.is_null() {
+            None
+        } else {
+            Some(entry.ifa_next)
+        };
     }
     // SAFETY: reclaim the chain exactly once after the walk finished.
     unsafe { freeifaddrs(list) };

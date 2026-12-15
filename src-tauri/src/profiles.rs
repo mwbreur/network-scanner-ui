@@ -6,8 +6,8 @@
 // input. Profiles round-trip through JSON with an explicit schema version so
 // exported files stay readable by future versions.
 
-use std::net::Ipv4Addr;
 use std::collections::BTreeSet;
+use std::net::Ipv4Addr;
 
 /// Bumped whenever the on-disk/export format changes in a breaking way.
 #[allow(dead_code)] // consumed by the frontend import/export flow and tests
@@ -45,7 +45,10 @@ pub struct ProfileFile {
 impl ProfileFile {
     #[allow(dead_code)]
     pub fn new(profiles: Vec<ScanProfile>) -> Self {
-        Self { schema_version: PROFILE_SCHEMA_VERSION, profiles }
+        Self {
+            schema_version: PROFILE_SCHEMA_VERSION,
+            profiles,
+        }
     }
 }
 
@@ -65,12 +68,16 @@ pub struct PreflightSummary {
 /// Parse one "a.b.c.d/prefix" CIDR into (network, prefix). Host bits must be
 /// zero so "192.168.1.5/24" is an ambiguous, rejected input rather than a guess.
 fn parse_cidr(raw: &str) -> Result<(Ipv4Addr, u8), String> {
-    let (base, mask) = raw.split_once('/').ok_or_else(|| {
-        format!("Target '{raw}' must be CIDR notation like 192.168.1.0/24")
-    })?;
-    let ip: Ipv4Addr = base.trim().parse()
+    let (base, mask) = raw
+        .split_once('/')
+        .ok_or_else(|| format!("Target '{raw}' must be CIDR notation like 192.168.1.0/24"))?;
+    let ip: Ipv4Addr = base
+        .trim()
+        .parse()
         .map_err(|_| format!("'{}' is not a valid IPv4 address", base.trim()))?;
-    let prefix: u8 = mask.trim().parse()
+    let prefix: u8 = mask
+        .trim()
+        .parse()
         .map_err(|_| format!("'{}' is not a valid CIDR prefix in '{raw}'", mask.trim()))?;
     if !(MIN_PREFIX..=MAX_PREFIX).contains(&prefix) {
         return Err(format!(
@@ -125,7 +132,8 @@ pub fn validate_profile(profile: &ScanProfile) -> Result<ScanProfile, String> {
     }
     if profile.ports.len() > MAX_PROFILE_PORTS {
         return Err(format!(
-            "Profile '{}': too many ports (max {MAX_PROFILE_PORTS})", name
+            "Profile '{}': too many ports (max {MAX_PROFILE_PORTS})",
+            name
         ));
     }
     if profile.ports.contains(&0) {
@@ -149,7 +157,11 @@ pub fn validate_profile(profile: &ScanProfile) -> Result<ScanProfile, String> {
     // Normalize: trim, dedupe ports (sorted), expand and dedupe targets.
     let mut ports: BTreeSet<u16> = BTreeSet::new();
     ports.extend(profile.ports.iter().copied());
-    let trimmed_targets: Vec<String> = profile.targets.iter().map(|t| t.trim().to_string()).collect();
+    let trimmed_targets: Vec<String> = profile
+        .targets
+        .iter()
+        .map(|t| t.trim().to_string())
+        .collect();
     // Expansion validates CIDRs and enforces the address cap; the deduped set
     // is recomputed by the caller when the scan actually starts.
     expand_targets(&trimmed_targets)?;
@@ -164,7 +176,10 @@ pub fn validate_profile(profile: &ScanProfile) -> Result<ScanProfile, String> {
 }
 
 /// Build the pre-flight summary the UI must show before starting a scan.
-pub fn preflight(profile: &ScanProfile, local_ip: Option<Ipv4Addr>) -> Result<PreflightSummary, String> {
+pub fn preflight(
+    profile: &ScanProfile,
+    local_ip: Option<Ipv4Addr>,
+) -> Result<PreflightSummary, String> {
     let validated = validate_profile(profile)?;
     let hosts = expand_targets(&validated.targets)?;
     let all_local = match local_ip {
@@ -227,10 +242,8 @@ mod tests {
         assert_eq!(hosts[3], Ipv4Addr::new(192, 168, 1, 3));
 
         // Overlapping ranges collapse instead of double-counting.
-        let hosts = expand_targets(&[
-            "192.168.1.0/30".to_string(),
-            "192.168.1.0/29".to_string(),
-        ]).unwrap();
+        let hosts =
+            expand_targets(&["192.168.1.0/30".to_string(), "192.168.1.0/29".to_string()]).unwrap();
         assert_eq!(hosts.len(), 8, "/30 inside /29 counts once");
     }
 
@@ -295,12 +308,17 @@ mod tests {
 
         let remote = profile(vec!["10.9.9.0/30"], vec![80]);
         let summary = preflight(&remote, Some(Ipv4Addr::new(192, 168, 1, 10))).unwrap();
-        assert!(!summary.all_targets_local, "confirmation should be required");
+        assert!(
+            !summary.all_targets_local,
+            "confirmation should be required"
+        );
     }
 
     #[test]
     fn profile_file_round_trips_with_schema_version() {
-        let file = ProfileFile::new(vec![preset_quick_discovery(vec!["192.168.1.0/24".to_string()])]);
+        let file = ProfileFile::new(vec![preset_quick_discovery(vec![
+            "192.168.1.0/24".to_string(),
+        ])]);
         let json = serde_json::to_string(&file).unwrap();
         assert!(json.contains("\"schema_version\":1"));
         let back: ProfileFile = serde_json::from_str(&json).unwrap();
