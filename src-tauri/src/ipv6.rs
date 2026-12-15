@@ -208,8 +208,9 @@ fn interface_index(name: &str) -> Option<u32> {
         // Discovery records the adapter's FriendlyName, so match that first to
         // keep interface identity stable from discovery through probe
         // construction; AdapterName is a secondary match for robustness.
-        // windows-sys types FriendlyName as PWSTR and AdapterName as PSTR
-        // (legacy ANSI), so compare each against its own string decoder.
+        // windows-sys 0.61 aliases PWSTR as *mut u16 and PSTR as *mut u8
+        // (its core pointer aliases are MUTABLE raw pointers, not const),
+        // so the matchers must take exactly those types.
         let matches =
             wide_matches(adapter.FriendlyName, name) || narrow_matches(adapter.AdapterName, name);
         if matches && adapter.Ipv6IfIndex != 0 {
@@ -228,7 +229,7 @@ fn interface_index(name: &str) -> Option<u32> {
 /// `name`. Adapter display names are ASCII in practice, so ASCII case folding
 /// is enough; the length cap guards corrupt data.
 #[cfg(windows)]
-fn wide_matches(ptr: *const u16, name: &str) -> bool {
+fn wide_matches(ptr: *mut u16, name: &str) -> bool {
     if ptr.is_null() {
         return false;
     }
@@ -242,7 +243,8 @@ fn wide_matches(ptr: *const u16, name: &str) -> bool {
                 break;
             }
         }
-        String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len)).eq_ignore_ascii_case(name)
+        String::from_utf16_lossy(std::slice::from_raw_parts(ptr as *const u16, len))
+            .eq_ignore_ascii_case(name)
     }
 }
 
@@ -250,7 +252,7 @@ fn wide_matches(ptr: *const u16, name: &str) -> bool {
 /// `name`. The legacy AdapterName field uses the system ANSI code page;
 /// ASCII adapters decode cleanly, lossy UTF-8 decoding handles the rest.
 #[cfg(windows)]
-fn narrow_matches(ptr: *const i8, name: &str) -> bool {
+fn narrow_matches(ptr: *mut u8, name: &str) -> bool {
     if ptr.is_null() {
         return false;
     }
@@ -264,8 +266,7 @@ fn narrow_matches(ptr: *const i8, name: &str) -> bool {
                 break;
             }
         }
-        String::from_utf8_lossy(std::slice::from_raw_parts(ptr as *const u8, len))
-            .eq_ignore_ascii_case(name)
+        String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).eq_ignore_ascii_case(name)
     }
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios", windows)))]

@@ -474,14 +474,12 @@ pub async fn analyze(
 ) -> FingerprintReport {
     let mut snmp_desc: Option<String> = None;
     let mut snmp_name: Option<String> = None;
-    if use_snmp {
-        if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
-            if let Some((name, descr)) = snmp_probe(ip, community, Duration::from_millis(800)).await
-            {
-                snmp_name = Some(name);
-                snmp_desc = Some(descr);
-            }
-        }
+    if use_snmp
+        && let Ok(ip) = ip_str.parse::<Ipv4Addr>()
+        && let Some((name, descr)) = snmp_probe(ip, community, Duration::from_millis(800)).await
+    {
+        snmp_name = Some(name);
+        snmp_desc = Some(descr);
     }
     // SNMP-discovered name supplements (never overrides) scan evidence.
     let mut report = fingerprint_host(

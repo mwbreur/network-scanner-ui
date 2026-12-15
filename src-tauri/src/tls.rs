@@ -236,25 +236,25 @@ fn render_subject(der: &[u8]) -> String {
             if tag != 0x30 {
                 break;
             }
-            if let Some((oid_tag, oid, value_tlv)) = read_tlv(attribute) {
-                if oid_tag == 0x06 && oid == OID_CN {
-                    if let Some((value_tag, value, _)) = read_tlv(value_tlv) {
-                        let text = match value_tag {
-                            0x0c | 0x13 | 0x16 => String::from_utf8_lossy(value).into_owned(),
-                            0x1e if value.len() % 2 == 0 => {
-                                let units = value
-                                    .chunks_exact(2)
-                                    .map(|pair| u16::from_be_bytes([pair[0], pair[1]]));
-                                String::from_utf16_lossy(&units.collect::<Vec<_>>())
-                            }
-                            _ => String::new(),
-                        };
-                        if !text.is_empty()
-                            && text.chars().all(|c| c.is_ascii_graphic() || c == ' ')
-                        {
-                            return format!("CN={text}");
-                        }
+            if let Some((oid_tag, oid, value_tlv)) = read_tlv(attribute)
+                && oid_tag == 0x06
+                && oid == OID_CN
+                && let Some((value_tag, value, _)) = read_tlv(value_tlv)
+            {
+                let text = match value_tag {
+                    0x0c | 0x13 | 0x16 => String::from_utf8_lossy(value).into_owned(),
+                    0x1e if value.len() % 2 == 0 => {
+                        let units = value
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]));
+                        String::from_utf16_lossy(&units.collect::<Vec<_>>())
                     }
+                    _ => String::new(),
+                };
+                if !text.is_empty() && text.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+                    return format!("CN={text}");
                 }
             }
             attributes = next_attribute;

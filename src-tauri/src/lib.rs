@@ -113,18 +113,10 @@ pub struct HostState {
     pub last_seen: u64,
 }
 
+#[derive(Default)]
 struct ScanState {
     is_scanning: bool,
     should_stop: bool,
-}
-
-impl Default for ScanState {
-    fn default() -> Self {
-        Self {
-            is_scanning: false,
-            should_stop: false,
-        }
-    }
 }
 
 type ScanStateMutex = Arc<Mutex<ScanState>>;
@@ -528,10 +520,10 @@ async fn start_scan(
         })
         .collect();
     for resolved in futures::future::join_all(dns_jobs).await {
-        if let Ok((ip, Some(hostname))) = resolved {
-            if let Some(info) = current_state.get_mut(&ip) {
-                info.hostname = Some(hostname);
-            }
+        if let Ok((ip, Some(hostname))) = resolved
+            && let Some(info) = current_state.get_mut(&ip)
+        {
+            info.hostname = Some(hostname);
         }
     }
 
@@ -552,10 +544,10 @@ async fn start_scan(
         })
         .collect();
     for job in futures::future::join_all(tls_jobs).await {
-        if let Ok((ip, Some(info))) = job {
-            if let Some(host) = current_state.get_mut(&ip) {
-                host.tls = Some(info);
-            }
+        if let Ok((ip, Some(info))) = job
+            && let Some(host) = current_state.get_mut(&ip)
+        {
+            host.tls = Some(info);
         }
     }
 
@@ -570,14 +562,14 @@ async fn start_scan(
         }
     };
     let state_path = state_file_for(&app);
-    if let Some(parent) = state_path.parent() {
-        if let Err(error) = std::fs::create_dir_all(parent) {
-            if let Ok(mut scan_state) = state.lock() {
-                scan_state.is_scanning = false;
-                scan_state.should_stop = false;
-            }
-            return Err(format!("Failed to create state directory: {error}"));
+    if let Some(parent) = state_path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        if let Ok(mut scan_state) = state.lock() {
+            scan_state.is_scanning = false;
+            scan_state.should_stop = false;
         }
+        return Err(format!("Failed to create state directory: {error}"));
     }
     if let Err(error) = std::fs::write(state_path, updated_json) {
         if let Ok(mut scan_state) = state.lock() {
@@ -754,10 +746,10 @@ fn snapshot_device_timelines(app: AppHandle) -> Result<Vec<snapshots::DeviceTime
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            if let Ok(raw) = std::fs::read_to_string(&path) {
-                if let Ok(snap) = serde_json::from_str::<snapshots::Snapshot>(&raw) {
-                    full.push(snap);
-                }
+            if let Ok(raw) = std::fs::read_to_string(&path)
+                && let Ok(snap) = serde_json::from_str::<snapshots::Snapshot>(&raw)
+            {
+                full.push(snap);
             }
         }
     }
@@ -768,9 +760,8 @@ fn snapshot_device_timelines(app: AppHandle) -> Result<Vec<snapshots::DeviceTime
 
 // ---- IPv6 commands (issue #14) ----
 
-/// List IPv6 prefixes discovered on local interfaces (link-local first, then
-/// configured global/ULA prefixes). Returns scope + sample addresses so the UI
-/// can require an explicit choice before scanning anything broad.
+// discover_ipv6_prefixes and scan_ipv6_prefix live in this section; they are
+// defined further below (kept here as the section anchor from issue #14).
 // ---- Fingerprinting commands (issue #12) ----
 
 /// Fingerprint one host from the saved inventory. `useSnmp` opts into a single

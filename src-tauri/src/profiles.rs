@@ -139,19 +139,19 @@ pub fn validate_profile(profile: &ScanProfile) -> Result<ScanProfile, String> {
     if profile.ports.contains(&0) {
         return Err(format!("Profile '{name}': port 0 is not a valid target"));
     }
-    if let Some(timeout) = profile.timeout_ms {
-        if !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&timeout) {
-            return Err(format!(
-                "Profile '{name}': timeout must be {MIN_TIMEOUT_MS}-{MAX_TIMEOUT_MS} ms"
-            ));
-        }
+    if let Some(timeout) = profile.timeout_ms
+        && !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&timeout)
+    {
+        return Err(format!(
+            "Profile '{name}': timeout must be {MIN_TIMEOUT_MS}-{MAX_TIMEOUT_MS} ms"
+        ));
     }
-    if let Some(conc) = profile.concurrency {
-        if conc == 0 || conc > MAX_CONCURRENCY {
-            return Err(format!(
-                "Profile '{name}': concurrency must be 1-{MAX_CONCURRENCY}"
-            ));
-        }
+    if let Some(conc) = profile.concurrency
+        && (conc == 0 || conc > MAX_CONCURRENCY)
+    {
+        return Err(format!(
+            "Profile '{name}': concurrency must be 1-{MAX_CONCURRENCY}"
+        ));
     }
 
     // Normalize: trim, dedupe ports (sorted), expand and dedupe targets.
