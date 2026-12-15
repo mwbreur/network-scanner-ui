@@ -25,6 +25,14 @@ const PORTS_TO_SCAN: &[u16] = &[22, 80, 443, 445, 3389, 8080];
 const MAX_PORTS: usize = 256;
 // Bound active host scans to avoid creating hundreds of simultaneous socket probes.
 const MAX_CONCURRENT_HOSTS: usize = 32;
+
+// Post-scan enrichment fan-out caps (#43). DNS reverse lookups and TLS
+// handshakes used to spawn one unbounded job per discovered host; on a
+// 4,096-target profile that floods the blocking pool and opens thousands of
+// sockets at once. Conservative defaults keep enrichment pressure well below
+// the host-probe limit.
+const MAX_DNS_ENRICHMENT: usize = 8;
+const MAX_TLS_ENRICHMENT: usize = 4;
 const STATE_FILE: &str = "network_state.json";
 
 /// Where scan state lives: the Tauri app-data directory when running as a
@@ -512,42 +520,88 @@ async fn start_scan(
         }
     }
 
-    let dns_jobs: Vec<_> = current_state
+    // Attribute hostnames through a bounded pool (#43): at most
+    // MAX_DNS_ENRICHMENT blocking lookups run at once and Stop cancels the
+    // queued ones. Unresolvable hosts simply keep hostname None.
+    let dns_items: Vec<String> = current_state
         .keys()
-        .filter_map(|ip| ip.parse::<Ipv4Addr>().ok())
-        .map(|ip| {
-            tokio::task::spawn_blocking(move || (ip.to_string(), discovery::resolve_hostname(ip)))
-        })
+        .filter(|ip| ip.parse::<Ipv4Addr>().is_ok())
+        .cloned()
         .collect();
-    for resolved in futures::future::join_all(dns_jobs).await {
-        if let Ok((ip, Some(hostname))) = resolved
+    let dns_results = bounded_enrich(
+        dns_items,
+        MAX_DNS_ENRICHMENT,
+        || {
+            state
+                .lock()
+                .map(|scan_state| scan_state.should_stop)
+                .unwrap_or(true)
+        },
+        |ip, gate| {
+            tokio::spawn(async move {
+                let Ok(_permit) = gate.acquire().await else {
+                    return (ip, None);
+                };
+                match ip.parse::<Ipv4Addr>() {
+                    Ok(addr) => {
+                        let hostname =
+                            tokio::task::spawn_blocking(move || discovery::resolve_hostname(addr))
+                                .await
+                                .ok()
+                                .flatten();
+                        (ip, hostname)
+                    }
+                    Err(_) => (ip, None),
+                }
+            })
+        },
+    )
+    .await;
+    for (ip, hostname) in dns_results {
+        if let Some(hostname) = hostname
             && let Some(info) = current_state.get_mut(&ip)
         {
             info.hostname = Some(hostname);
         }
     }
 
-    // Probe TLS certificates for hosts with port 443 open (parallel, short timeout).
-    // A failed or unavailable probe leaves tls as None rather than aborting the scan.
-    let tls_jobs: Vec<_> = current_state
+    // Probe TLS certificates for hosts with port 443 open through a second
+    // bounded pool (#43): at most MAX_TLS_ENRICHMENT handshakes run at once
+    // and Stop cancels the queued ones. A failed or unavailable probe leaves
+    // tls as None rather than aborting the scan.
+    let tls_items: Vec<String> = current_state
         .iter()
         .filter(|(_, info)| info.open_ports.contains(&443))
-        .map(|(ip, _)| {
-            let ip = ip.clone();
+        .map(|(ip, _)| ip.clone())
+        .collect();
+    let tls_results = bounded_enrich(
+        tls_items,
+        MAX_TLS_ENRICHMENT,
+        || {
+            state
+                .lock()
+                .map(|scan_state| scan_state.should_stop)
+                .unwrap_or(true)
+        },
+        |ip, gate| {
             tokio::spawn(async move {
+                let Ok(_permit) = gate.acquire().await else {
+                    return (ip, None);
+                };
                 let result = match ip.parse::<Ipv4Addr>() {
                     Ok(addr) => tls::inspect_cert(addr, 443).await,
                     Err(_) => None,
                 };
                 (ip, result)
             })
-        })
-        .collect();
-    for job in futures::future::join_all(tls_jobs).await {
-        if let Ok((ip, Some(info))) = job
+        },
+    )
+    .await;
+    for (ip, tls_info) in tls_results {
+        if let Some(tls_info) = tls_info
             && let Some(host) = current_state.get_mut(&ip)
         {
-            host.tls = Some(info);
+            host.tls = Some(tls_info);
         }
     }
 
@@ -845,10 +899,139 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
+/// Run post-scan enrichment jobs through a bounded pool (#43).
+///
+/// At most `limit` jobs do work at once; the rest park on the semaphore.
+/// While jobs run, `stopped` is polled every 50 ms: once it reports the scan
+/// was cancelled, queued tasks are shut down instead of continuing. Results
+/// from cancelled or panicked jobs are dropped, so partial enrichment
+/// failures never fail the scan.
+async fn bounded_enrich<T, R: Send + 'static>(
+    items: Vec<T>,
+    limit: usize,
+    stopped: impl Fn() -> bool,
+    job: impl Fn(T, Arc<tokio::sync::Semaphore>) -> tokio::task::JoinHandle<R>,
+) -> Vec<R> {
+    let mut results = Vec::with_capacity(items.len());
+    let gate = Arc::new(tokio::sync::Semaphore::new(limit.max(1)));
+    let mut tasks = tokio::task::JoinSet::new();
+    for item in items {
+        tasks.spawn(job(item, Arc::clone(&gate)));
+    }
+
+    // A persistent interval, not a fresh sleep per iteration: frequent task
+    // completions must not keep resetting the cancellation poll.
+    let mut stop_tick = tokio::time::interval(Duration::from_millis(50));
+    while !tasks.is_empty() {
+        tokio::select! {
+            joined = tasks.join_next() => match joined {
+                // Outer Ok: task finished without panicking; inner Ok: the
+                // enrichment job itself produced a result. Anything else
+                // (abort, crash) is dropped - enrichment is best-effort.
+                Some(Ok(Ok(value))) => results.push(value),
+                _ => {}
+            },
+            _ = stop_tick.tick() => {
+                if stopped() {
+                    tasks.shutdown().await;
+                    break;
+                }
+            }
+        }
+    }
+    // Collect anything that finished before shutdown took effect.
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok(Ok(value)) = joined {
+            results.push(value);
+        }
+    }
+    results
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[tokio::test]
+    async fn bounded_enrich_never_exceeds_the_configured_limit() {
+        // Maximum-size profile scale: 4,096 hosts, all "responding".
+        let inflight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let items: Vec<usize> = (0..4096).collect();
+        let results = bounded_enrich(
+            items,
+            MAX_DNS_ENRICHMENT,
+            || false,
+            |n, gate| {
+                let inflight = Arc::clone(&inflight);
+                let peak = Arc::clone(&peak);
+                tokio::spawn(async move {
+                    let Ok(_permit) = gate.acquire().await else {
+                        return n;
+                    };
+                    let now = inflight.fetch_add(1, Ordering::Relaxed) + 1;
+                    peak.fetch_max(now, Ordering::Relaxed);
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    inflight.fetch_sub(1, Ordering::Relaxed);
+                    n
+                })
+            },
+        )
+        .await;
+        assert_eq!(results.len(), 4096);
+        assert!(peak.load(Ordering::Relaxed) <= MAX_DNS_ENRICHMENT);
+    }
+
+    #[tokio::test]
+    async fn bounded_enrich_stops_queued_work_after_cancellation() {
+        let started = Arc::new(AtomicUsize::new(0));
+        let results = bounded_enrich(
+            (0..200).collect::<Vec<_>>(),
+            4,
+            || started.load(Ordering::Relaxed) >= 8,
+            |n, gate| {
+                let started = Arc::clone(&started);
+                tokio::spawn(async move {
+                    let Ok(_permit) = gate.acquire().await else {
+                        return n;
+                    };
+                    started.fetch_add(1, Ordering::Relaxed);
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    n
+                })
+            },
+        )
+        .await;
+        assert!(
+            results.len() < 200,
+            "queued work continued after cancellation"
+        );
+    }
+
+    #[tokio::test]
+    async fn bounded_enrich_drops_failed_jobs_without_failing_the_scan() {
+        let results = bounded_enrich(
+            vec![1u8, 2, 3],
+            2,
+            || false,
+            |n, gate| {
+                tokio::spawn(async move {
+                    let Ok(_permit) = gate.acquire().await else {
+                        return 0u8;
+                    };
+                    if n == 2 {
+                        panic!("simulated enrichment crash");
+                    }
+                    n
+                })
+            },
+        )
+        .await;
+        let mut sorted = results;
+        sorted.sort();
+        assert_eq!(sorted, vec![1, 3]);
+    }
     #[test]
     fn scan_limits_apply_defaults_and_reject_out_of_range_values() {
         assert_eq!(
