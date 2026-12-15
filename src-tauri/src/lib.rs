@@ -618,8 +618,15 @@ fn save_snapshot(app: AppHandle, snapshot_json: String) -> Result<snapshots::Sna
     let dir = snapshots::snapshots_dir(&app);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = snapshots::snapshot_path(&dir, &snapshot.id)?;
-    std::fs::write(&path, serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?)
+    let bytes = serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?;
+    // Snapshots are immutable. create_new is atomic and refuses to follow an
+    // attacker-planted symlink or overwrite an existing snapshot ID.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
         .map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut file, &bytes).map_err(|e| e.to_string())?;
     let summary = snapshot.summary();
 
     // Enforce retention immediately: drop the oldest files beyond the cap.
@@ -671,6 +678,10 @@ fn list_snapshots(app: AppHandle) -> Result<Vec<snapshots::SnapshotSummary>, Str
 #[tauri::command]
 fn load_snapshot(app: AppHandle, id: String) -> Result<snapshots::Snapshot, String> {
     let path = snapshots::snapshot_path(&snapshots::snapshots_dir(&app), &id)?;
+    let metadata = std::fs::symlink_metadata(&path).map_err(|e| format!("Snapshot '{id}' not found: {e}"))?;
+    if !metadata.file_type().is_file() {
+        return Err(format!("Snapshot '{id}' is not a regular file"));
+    }
     let raw = std::fs::read_to_string(&path).map_err(|e| format!("Snapshot '{id}' not found: {e}"))?;
     serde_json::from_str(&raw).map_err(|e| format!("Corrupt snapshot '{id}': {e}"))
 }
