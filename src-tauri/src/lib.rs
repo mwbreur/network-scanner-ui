@@ -112,6 +112,22 @@ pub struct ScanResult {
     pub total_scanned: usize,
     pub subnet: String,
     pub local_ip: String,
+    /// Issue #56: an IPv6 sweep interrupted by Stop still returns the partial
+    /// results it collected; this flag lets the UI classify them as cancelled.
+    #[serde(default)]
+    pub cancelled: bool,
+}
+
+/// Result of one IPv6 prefix sweep: partial results carry `cancelled` so the
+/// frontend classifies them as cancelled rather than complete (issue #56).
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Ipv6ScanResult {
+    pub hosts: HashMap<String, HostInfo>,
+    pub scan_time: u64,
+    pub total_scanned: usize,
+    pub subnet: String,
+    pub cancelled: bool,
 }
 
 #[derive(serde::Serialize, Clone, Debug)]
@@ -125,6 +141,9 @@ pub struct HostState {
 #[derive(Default)]
 struct ScanState {
     is_scanning: bool,
+    /// IPv6 sweep phase is active (separate from the IPv4 is_scanning flag so a
+    /// Stop during IPv6 can be observed and double runs rejected).
+    ipv6_scanning: bool,
     should_stop: bool,
 }
 
@@ -683,6 +702,7 @@ async fn start_scan(
         total_scanned: completed,
         subnet,
         local_ip: local_ip.to_string(),
+        cancelled: false, // IPv4 path has no prefix-sweep cancel classification
     })
 }
 
@@ -879,16 +899,106 @@ fn discover_ipv6_prefixes() -> Vec<ipv6::DiscoveredPrefix> {
     ipv6::discover_interfaces()
 }
 
-/// Scan one explicit IPv6 prefix. Enumeration is hard-capped in the ipv6
-/// module, so even a mistyped /32 cannot explode into a giant sweep.
+/// Scan one explicit IPv6 prefix (issue #56): bounded parallel probes, real
+/// cancellation via the shared scan state, and live progress events. Enumeration
+/// is hard-capped in the ipv6 module, so even a mistyped /32 cannot explode.
 #[tauri::command]
 async fn scan_ipv6_prefix(
+    app: AppHandle,
+    state: State<'_, ScanStateMutex>,
     prefix: String,
     ports: Option<Vec<u16>>,
     interface_name: Option<String>,
-) -> Result<Vec<(String, HostInfo)>, String> {
+    timeout_ms: Option<u64>,
+    concurrency: Option<usize>,
+) -> Result<Ipv6ScanResult, String> {
     let ports = validate_ports(ports)?;
-    ipv6::scan_prefix(&prefix, &ports, 150, interface_name.as_deref()).await
+    let (timeout_ms, concurrency) = validate_scan_limits(timeout_ms, concurrency)?;
+    let started = Instant::now();
+    let start_time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_millis() as u64;
+
+    // Mark the IPv6 phase active so Stop pressed during it is observable; a
+    // concurrent IPv4 scan still counts as busy (is_scanning) — only the flag
+    // below guards double-IPv6 runs.
+    {
+        let mut scan_state = state.lock().map_err(|e| e.to_string())?;
+        if scan_state.is_scanning || scan_state.ipv6_scanning {
+            return Err("Scan already in progress".to_string());
+        }
+        scan_state.ipv6_scanning = true;
+        scan_state.should_stop = false;
+    } // guard dropped before any await: the command future stays Send
+
+    let on_progress = |current: usize, total: usize, current_ip: &str| {
+        let _ = app.emit(
+            "scan-progress",
+            ScanProgress {
+                current,
+                total,
+                current_ip: current_ip.to_string(),
+                is_scanning: true,
+                start_time,
+                end_time: None,
+            },
+        );
+    };
+    let should_stop = || {
+        state
+            .lock()
+            .map(|s| s.should_stop)
+            .unwrap_or(true) // lost state ⇒ treat as cancelled
+    };
+
+    let outcome_result = ipv6::scan_prefix(
+        &prefix,
+        &ports,
+        timeout_ms,
+        interface_name.as_deref(),
+        concurrency,
+        &on_progress,
+        &should_stop,
+    )
+    .await;
+
+    let elapsed = started.elapsed().as_millis() as u64;
+    let final_progress = match &outcome_result {
+        Ok(outcome) => ScanProgress {
+            current: outcome.scanned,
+            total: outcome.total,
+            current_ip: if outcome.cancelled { "Stopped" } else { "Complete" }.to_string(),
+            is_scanning: false,
+            start_time,
+            end_time: Some(start_time + elapsed),
+        },
+        Err(_) => ScanProgress {
+            current: 0,
+            total: 0,
+            current_ip: "Failed".to_string(),
+            is_scanning: false,
+            start_time,
+            end_time: Some(start_time + elapsed),
+        },
+    };
+    let _ = app.emit("scan-progress", final_progress);
+
+    {
+        let mut scan_state = state.lock().map_err(|e| e.to_string())?;
+        scan_state.ipv6_scanning = false;
+        scan_state.should_stop = false;
+    }
+
+    let outcome = outcome_result?;
+    let hosts: HashMap<String, HostInfo> = outcome.found.into_iter().collect();
+    Ok(Ipv6ScanResult {
+        hosts,
+        scan_time: elapsed,
+        total_scanned: outcome.scanned,
+        subnet: prefix,
+        cancelled: outcome.cancelled,
+    })
 }
 
 #[tauri::command]

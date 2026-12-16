@@ -202,13 +202,17 @@ function App() {
       if (v6Prefixes.length > 0) {
         for (const selectedPrefix of v6Prefixes) {
           try {
+            const profile = scanOptionsRef.current;
             const v6 = await scanIpv6Prefix(
               selectedPrefix.prefix,
               (progress) => setState((prev) => ({ ...prev, scanProgress: progress })),
-              scanOptionsRef.current.ports,
-              selectedPrefix.interface
+              profile.ports,
+              selectedPrefix.interface,
+              profile.timeoutMs,
+              profile.concurrency
             );
             result.hosts = mergeHostMaps(result.hosts, v6.hosts);
+            if (v6.cancelled) cancelledScanRef.current = true;
           } catch (e) {
             console.warn(`IPv6 prefix scan failed (${selectedPrefix.prefix}${selectedPrefix.interface ? `%${selectedPrefix.interface}` : ""}):`, e);
           }
