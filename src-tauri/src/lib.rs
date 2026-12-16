@@ -787,7 +787,7 @@ fn delete_snapshot(app: AppHandle, id: String) -> Result<(), String> {
 #[tauri::command]
 fn snapshot_device_timelines(app: AppHandle) -> Result<Vec<snapshots::DeviceTimeline>, String> {
     let dir = snapshots::snapshots_dir(&app);
-    let mut full: Vec<snapshots::Snapshot> = Vec::new();
+    let mut accumulator = snapshots::DeviceTimelineAccumulator::default();
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let Ok(file_type) = entry.file_type() else {
@@ -800,16 +800,16 @@ fn snapshot_device_timelines(app: AppHandle) -> Result<Vec<snapshots::DeviceTime
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
+            // Deserialize and release one snapshot at a time. The accumulator
+            // retains only compact per-IP timestamps/counts, not every host map.
             if let Ok(raw) = std::fs::read_to_string(&path)
-                && let Ok(snap) = serde_json::from_str::<snapshots::Snapshot>(&raw)
+                && let Ok(snapshot) = serde_json::from_str::<snapshots::Snapshot>(&raw)
             {
-                full.push(snap);
+                accumulator.observe(&snapshot);
             }
         }
     }
-    // device_timelines expects chronological order (oldest first).
-    full.sort_by_key(|s| s.timestamp);
-    Ok(snapshots::device_timelines(&full))
+    Ok(accumulator.finish())
 }
 
 // ---- IPv6 commands (issue #14) ----
