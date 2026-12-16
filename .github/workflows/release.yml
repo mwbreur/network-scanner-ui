@@ -1,6 +1,6 @@
 name: Release
 
-# Builds Tauri installers for Windows, macOS and Linux whenever a `v*` tag is
+# Builds Tauri installers for Windows and Linux whenever a `v*` tag is
 # pushed and attaches them to the GitHub release for that tag. If no release
 # exists yet for the tag, one is created automatically; if a release was already
 # created manually (gh release create), the bundles are uploaded onto it.
@@ -26,7 +26,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macOS is a separate, best-effort job below so macOS runner
+        # availability can never hold the release back.
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
 
@@ -58,6 +60,36 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev patchelf
 
+      - name: Build bundles and upload to the release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+
+  bundle-macos:
+    name: Bundle (macos-latest)
+    # Best-effort: macOS runner flakiness (cancellations) must not fail
+    # the release. When the runner works, the dmg is uploaded like the rest.
+    if: startsWith(github.ref, 'refs/tags/')
+    continue-on-error: true
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Frontend tests
+        run: npm test
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
       - name: Build bundles and upload to the release
         uses: tauri-apps/tauri-action@v0
         env:
