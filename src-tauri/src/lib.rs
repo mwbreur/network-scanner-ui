@@ -779,8 +779,16 @@ fn load_snapshot(app: AppHandle, id: String) -> Result<snapshots::Snapshot, Stri
 
 #[tauri::command]
 fn delete_snapshot(app: AppHandle, id: String) -> Result<(), String> {
-    let path = snapshots::snapshots_dir(&app).join(format!("{id}.json"));
-    std::fs::remove_file(&path).map_err(|e| format!("Snapshot '{id}' not found: {e}"))
+    // Use the same strict identifier validation as save/load; never allow a
+    // renderer-supplied ID to escape the snapshots directory.
+    let dir = snapshots::snapshots_dir(&app);
+    let path = snapshots::snapshot_path(&dir, &id)?;
+    let metadata = std::fs::symlink_metadata(&path)
+        .map_err(|_| format!("Snapshot '{id}' not found"))?;
+    if !metadata.file_type().is_file() {
+        return Err(format!("Snapshot '{id}' is not a regular file"));
+    }
+    std::fs::remove_file(&path).map_err(|_| format!("Snapshot '{id}' could not be deleted"))
 }
 
 /// Per-device first/last-appearance timelines across all retained snapshots.
