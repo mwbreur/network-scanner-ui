@@ -7,7 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { ScrollArea } from "@/components/ui/ScrollArea";
 import { cn } from "@/lib/utils";
-import type { HostState } from "@/types";
+import type { HostState, DiscoverySource } from "@/types";
 import { getPortServiceName, truncateBanner } from "@/lib/utils";
 import { HostTls } from "@/components/HostTls";
 import { HostFingerprint } from "@/components/HostFingerprint";
@@ -20,6 +20,8 @@ import {
 
 interface HostDetailProps {
   host: HostState | null;
+  /** Protocol that claimed this host's identity via multicast discovery (#46). */
+  discoveredVia?: DiscoverySource;
 }
 
 function WakeOnLanButton({ mac }: { mac: string }) {
@@ -115,7 +117,7 @@ function DeviceIdentitySection({ host }: { host: HostState }) {
   );
 }
 
-export function HostDetail({ host }: HostDetailProps) {
+export function HostDetail({ host, discoveredVia }: HostDetailProps) {
   if (!host) {
     return (
       <Card className="flex-1 flex flex-col min-h-0">
@@ -153,6 +155,11 @@ export function HostDetail({ host }: HostDetailProps) {
               <Badge variant={getStatusBadgeVariant(status)} className={cn("text-xs", getStatusColor(status))}>
                 {status.charAt(0).toUpperCase() + status.slice(1)}
               </Badge>
+              {discoveredVia && (
+                <Badge variant="info" className="text-xs font-normal">
+                  via {discoveredVia.toUpperCase()}
+                </Badge>
+              )}
             </CardTitle>
             {info.mac && (
               <p className="mt-1 font-mono text-xs text-muted-foreground">MAC: {info.mac}</p>

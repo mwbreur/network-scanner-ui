@@ -12,6 +12,8 @@ mod companion;
 mod scheduler;
 mod discovery;
 mod dns;
+mod mdns;
+mod ssdp;
 mod fingerprint;
 mod ipv4_discover;
 mod ipv6;
@@ -1003,6 +1005,161 @@ async fn scan_ipv6_prefix(
     })
 }
 
+/// Multicast discovery listen window (issue #46), in the same validate-then-use
+/// spirit as timeout-ms/concurrency for scans.
+const MIN_MULTICAST_LISTEN_MS: u64 = 500;
+const MAX_MULTICAST_LISTEN_MS: u64 = 10_000;
+const DEFAULT_MULTICAST_LISTEN_MS: u64 = 2_500;
+
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct DiscoveredDevice {
+    ip: String,
+    hostname: Option<String>,
+    mac: Option<String>,
+    vendor: Option<String>,
+    /// Provenance of the identity: `"mdns"` or `"ssdp"`.
+    source: String,
+    /// SSDP hint (SERVER/LOCATION header), if one was advertised.
+    detail: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MulticastDiscoveryResult {
+    devices: Vec<DiscoveredDevice>,
+    duration_ms: u64,
+}
+
+#[tauri::command]
+/// Opt-in read-only multicast device discovery (issue #46): one mDNS service
+/// query and/or one SSDP `M-SEARCH`, then listen to whatever the LAN answers.
+/// Results are presence signals only — ARP fills MAC/vendor where known, and
+/// nothing here is ever written into a host's scanned ports or banners.
+async fn discover_multicast(
+    mdns_enabled: bool,
+    ssdp_enabled: bool,
+    timeout_ms: Option<u64>,
+) -> Result<MulticastDiscoveryResult, String> {
+    if !mdns_enabled && !ssdp_enabled {
+        return Err("enable at least one discovery protocol (mDNS or SSDP)".into());
+    }
+    let listen_ms = timeout_ms.unwrap_or(DEFAULT_MULTICAST_LISTEN_MS);
+    if listen_ms < MIN_MULTICAST_LISTEN_MS || listen_ms > MAX_MULTICAST_LISTEN_MS {
+        return Err(format!(
+            "timeout-ms must be between {} and {}",
+            MIN_MULTICAST_LISTEN_MS, MAX_MULTICAST_LISTEN_MS
+        ));
+    }
+    let listen = Duration::from_millis(listen_ms);
+    let started = Instant::now();
+
+    // Both listeners are blocking std-socket loops; run them concurrently on
+    // the blocking pool and await both — total wall time ≈ one listen window.
+    let mdns_handle = if mdns_enabled {
+        Some(tokio::task::spawn_blocking(move || mdns::listen_mdns(listen)))
+    } else {
+        None
+    };
+    let ssdp_handle = if ssdp_enabled {
+        Some(tokio::task::spawn_blocking(move || ssdp::listen_ssdp(listen)))
+    } else {
+        None
+    };
+
+    let mdns_records: Vec<mdns::MdnsRecord> = match mdns_handle {
+        Some(handle) => handle
+            .await
+            .map_err(|e| format!("mDNS listener failed: {e}"))?,
+        None => Vec::new(),
+    };
+    let ssdp_messages: Vec<(SocketAddr, ssdp::SsdpMessage)> = match ssdp_handle {
+        Some(handle) => handle
+            .await
+            .map_err(|e| format!("SSDP listener failed: {e}"))?,
+        None => Vec::new(),
+    };
+
+    // Merge into one device list keyed by IP. SSDP goes in first (IP + hint
+    // only); an mDNS sighting upgrades the entry with a hostname and becomes
+    // the provenance, since mDNS names identity directly.
+    const MAX_DEVICES: usize = 256;
+    let mut devices: Vec<DiscoveredDevice> = Vec::new();
+    let mut index_by_ip: HashMap<String, usize> = HashMap::new();
+
+    for (addr, message) in &ssdp_messages {
+        if !addr.is_ipv4() || devices.len() >= MAX_DEVICES {
+            continue;
+        }
+        // A neighbour's own M-SEARCH broadcast says nothing about its identity
+        // (no SERVER/LOCATION of its own); only advertisements are signals.
+        if message.is_search_request() {
+            continue;
+        }
+        let ip = addr.ip().to_string();
+        // SERVER and LOCATION carry the human-readable hints ("Linux/4.9 UPnP…").
+        let detail = message
+            .header("SERVER")
+            .or_else(|| message.header("LOCATION"))
+            .map(str::to_string);
+        match index_by_ip.get(&ip) {
+            Some(idx) => {
+                if devices[*idx].detail.is_none() {
+                    devices[*idx].detail = detail;
+                }
+            }
+            None => {
+                index_by_ip.insert(ip.clone(), devices.len());
+                devices.push(DiscoveredDevice {
+                    ip,
+                    hostname: None,
+                    mac: None,
+                    vendor: None,
+                    source: "ssdp".to_string(),
+                    detail,
+                });
+            }
+        }
+    }
+
+    for (ip, hostname) in mdns::derive_hosts(&mdns_records) {
+        if devices.len() >= MAX_DEVICES {
+            break;
+        }
+        match index_by_ip.get(&ip) {
+            Some(idx) => {
+                devices[*idx].hostname = Some(hostname);
+                devices[*idx].source = "mdns".to_string();
+            }
+            None => {
+                index_by_ip.insert(ip.clone(), devices.len());
+                devices.push(DiscoveredDevice {
+                    ip,
+                    hostname: Some(hostname),
+                    mac: None,
+                    vendor: None,
+                    source: "mdns".to_string(),
+                    detail: None,
+                });
+            }
+        }
+    }
+
+    // ARP completes what multicast cannot see: MAC and OUI vendor.
+    let arp = discovery::read_arp_macs();
+    for device in &mut devices {
+        if let Some(mac) = arp.get(&device.ip) {
+            device.mac = Some(mac.clone());
+            device.vendor = discovery::vendor_for_mac(mac).or(device.vendor.take());
+        }
+    }
+
+    Ok(MulticastDiscoveryResult {
+        devices,
+        duration_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
 #[tauri::command]
 fn get_snapshot_retention(app: AppHandle) -> usize {
     load_retention(&app)
@@ -1057,6 +1214,7 @@ pub fn run() {
             snapshot_device_timelines,
             discover_ipv6_prefixes,
             scan_ipv6_prefix,
+            discover_multicast,
             fingerprint_host_cmd,
             scheduler_status,
             enable_scheduler,
