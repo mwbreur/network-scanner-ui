@@ -7,6 +7,7 @@ import {
   isDueNow,
   planScheduleTick,
   slotKeyOf,
+  loadSchedules,
   type ScheduleRunLedger,
   type Schedule,
   type Snapshot,
@@ -188,4 +189,58 @@ test("only one scan starts per tick even when several are due", () => {
   assert.equal(plan.start, "a"); // scans are serialized: at most one starts
   assert.deepEqual(plan.queued, ["b"]);
   assert.deepEqual(plan.dropped, []);
+});
+
+// ---- issue #78: corrupted schedules must never hang the UI thread ----
+
+function withStoredSchedules(raw: string | null, fn: () => void): void {
+  const store = new Map<string, string>();
+  if (raw !== null) store.set("nsr-schedules", raw);
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  };
+  try {
+    fn();
+  } finally {
+    delete (globalThis as any).localStorage;
+  }
+}
+
+test("weekly schedule with out-of-range weekday terminates on a valid day (#78)", () => {
+  const now = new Date(2026, 11, 12, 10, 0).getTime(); // a Saturday
+  const seven: Schedule = { id: "x", name: "w", frequency: "weekly", time: "06:15", weekday: 7, paused: false };
+  const next = computeNextRun(seven, now)!;
+  assert.ok(next > now);
+  const d = new Date(next);
+  assert.equal(d.getDay(), 0); // 7 wraps into 0..6 -> Sunday
+  assert.equal(d.getHours(), 6);
+  const negative: Schedule = { id: "y", name: "w", frequency: "weekly", time: "06:15", weekday: -1, paused: false };
+  const next2 = computeNextRun(negative, now)!;
+  assert.ok(next2 > now);
+  assert.equal(new Date(next2).getDay(), 6); // -1 wraps into 0..6 -> Saturday
+});
+
+test("loadSchedules drops corrupted entries instead of passing them through (#78)", () => {
+  withStoredSchedules("{not json", () => {
+    assert.deepEqual(loadSchedules(), []);
+  });
+  withStoredSchedules(JSON.stringify({ id: "x", name: "not-an-array" }), () => {
+    assert.deepEqual(loadSchedules(), []);
+  });
+  withStoredSchedules(JSON.stringify([
+    { id: "ok", name: "nightly", frequency: "daily", time: "03:00", paused: false },
+    { id: "bad-weekday", name: "w", frequency: "weekly", time: "06:15", weekday: 99, paused: false },
+    { id: "junk", frequency: "hourly", time: "noon" },
+    "not-an-object",
+    null,
+  ]), () => {
+    const schedules = loadSchedules();
+    assert.equal(schedules.length, 2);
+    assert.equal(schedules[0].id, "ok");
+    assert.equal(schedules[1].id, "bad-weekday");
+    assert.equal(schedules[1].weekday, 1); // 99 wraps into 0..6
+  });
 });
