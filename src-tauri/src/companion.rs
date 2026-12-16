@@ -11,8 +11,11 @@
 use crate::HostInfo;
 use std::net::Ipv4Addr;
 
-/// Parsed `--scan …` command line. None when the binary was launched without
-/// companion flags (normal GUI startup).
+/// Three-way outcome of parsing the command line (issue #75). The old
+/// `Option<CompanionArgs>` conflated "GUI startup" with "malformed arguments":
+/// a scheduler launch with a typo'd flag silently opened a GUI and exited 0,
+/// invisible to launchd/systemd. Every variant is now unambiguous.
+#[derive(Debug)]
 pub struct CompanionArgs {
     pub subnet: Option<String>,
     pub ports: Option<Vec<u16>>,
@@ -20,10 +23,22 @@ pub struct CompanionArgs {
     pub concurrency: Option<usize>,
 }
 
-pub fn companion_args(argv: impl Iterator<Item = String>) -> Option<CompanionArgs> {
+#[derive(Debug)]
+pub enum CompanionLaunch {
+    /// No `--scan` flag anywhere: normal GUI startup.
+    Gui,
+    /// Valid `--scan …` request: run exactly one headless scan.
+    Scan(CompanionArgs),
+    /// Malformed arguments plus the reason: callers must NOT fall back to the
+    /// GUI — they report the reason and exit non-zero so the OS supervisor
+    /// owns retry/backoff.
+    Invalid(String),
+}
+
+pub fn companion_args(argv: impl Iterator<Item = String>) -> CompanionLaunch {
     let argv: Vec<String> = argv.collect();
     if !argv.iter().any(|a| a == "--scan") {
-        return None; // not a scan request: GUI path (or nothing to do)
+        return CompanionLaunch::Gui; // not a scan request: GUI path
     }
 
     let mut args = CompanionArgs {
@@ -46,8 +61,7 @@ pub fn companion_args(argv: impl Iterator<Item = String>) -> Option<CompanionArg
             "--subnet" | "--ports" | "--timeout-ms" | "--concurrency" => {
                 // Value must be the next token and must not look like a flag.
                 if i + 1 >= argv.len() || argv[i + 1].starts_with("--") {
-                    eprintln!("companion: '{flag}' requires a value");
-                    return None;
+                    return CompanionLaunch::Invalid(format!("'{flag}' requires a value"));
                 }
                 i += 1;
                 let value = argv[i].clone();
@@ -62,23 +76,20 @@ pub fn companion_args(argv: impl Iterator<Item = String>) -> Option<CompanionArg
                         match parsed {
                             Ok(list) => args.ports = Some(list),
                             Err(_) => {
-                                eprintln!("companion: invalid --ports value '{value}'");
-                                return None;
+                                return CompanionLaunch::Invalid(format!("invalid --ports value '{value}'"));
                             }
                         }
                     }
                     "--timeout-ms" => match value.parse::<u64>() {
                         Ok(v) => args.timeout_ms = Some(v),
                         Err(_) => {
-                            eprintln!("companion: invalid --timeout-ms value '{value}'");
-                            return None;
+                            return CompanionLaunch::Invalid(format!("invalid --timeout-ms value '{value}'"));
                         }
                     },
                     _ => match value.parse::<usize>() {
                         Ok(v) => args.concurrency = Some(v),
                         Err(_) => {
-                            eprintln!("companion: invalid --concurrency value '{value}'");
-                            return None;
+                            return CompanionLaunch::Invalid(format!("invalid --concurrency value '{value}'"));
                         }
                     },
                 }
@@ -92,13 +103,12 @@ pub fn companion_args(argv: impl Iterator<Item = String>) -> Option<CompanionArg
                     args.subnet = Some(other);
                     i += 1;
                 } else {
-                    eprintln!("companion: unknown flag '{other}'");
-                    return None;
+                    return CompanionLaunch::Invalid(format!("unknown flag '{other}'"));
                 }
             }
         }
     }
-    Some(args)
+    CompanionLaunch::Scan(args)
 }
 
 fn unix_now() -> i64 {
@@ -208,13 +218,22 @@ mod tests {
 
     #[test]
     fn no_flags_means_gui_startup() {
-        assert!(companion_args(vec!["--foo".to_string()].into_iter()).is_none());
-        assert!(companion_args(Vec::<String>::new().into_iter()).is_none());
+        assert!(matches!(
+            companion_args(vec!["--foo".to_string()].into_iter()),
+            CompanionLaunch::Gui
+        ));
+        assert!(matches!(
+            companion_args(Vec::<String>::new().into_iter()),
+            CompanionLaunch::Gui
+        ));
     }
 
     #[test]
     fn scan_trigger_parsed_with_defaults() {
-        let args = companion_args(vec!["--scan".to_string()].into_iter()).expect("trigger");
+        let args = match companion_args(vec!["--scan".to_string()].into_iter()) {
+            CompanionLaunch::Scan(args) => args,
+            other => panic!("expected Scan, got {other:?}"),
+        };
         assert_eq!(args.subnet, None);
         assert_eq!(args.ports, None);
         assert_eq!(args.timeout_ms, None);
@@ -234,7 +253,10 @@ mod tests {
             "--concurrency".to_string(),
             "16".to_string(),
         ];
-        let args = companion_args(argv.into_iter()).expect("trigger");
+        let args = match companion_args(argv.into_iter()) {
+            CompanionLaunch::Scan(args) => args,
+            other => panic!("expected Scan, got {other:?}"),
+        };
         assert_eq!(args.subnet.as_deref(), Some("192.168.1"));
         assert_eq!(args.ports, Some(vec![22, 80, 443]));
         assert_eq!(args.timeout_ms, Some(200));
@@ -243,8 +265,45 @@ mod tests {
 
     #[test]
     fn unknown_flag_refuses_instead_of_launching_gui() {
-        assert!(companion_args(vec!["--scan".to_string(), "--bogus".to_string()].into_iter())
-            .is_none());
+        assert!(matches!(
+            companion_args(vec!["--scan".to_string(), "--bogus".to_string()].into_iter()),
+            CompanionLaunch::Invalid(_)
+        ));
+    }
+
+    #[test]
+    fn malformed_launch_is_invalid_never_gui() {
+        // A missing value after a value-taking flag …
+        assert!(matches!(
+            companion_args(
+                vec!["--scan".to_string(), "--subnet".to_string()].into_iter()
+            ),
+            CompanionLaunch::Invalid(msg) if msg.contains("--subnet")
+        ));
+        // … a flag-shaped value …
+        assert!(matches!(
+            companion_args(
+                vec![
+                    "--scan".to_string(),
+                    "--ports".to_string(),
+                    "--timeout-ms".to_string()
+                ]
+                .into_iter()
+            ),
+            CompanionLaunch::Invalid(_)
+        ));
+        // … or an unparseable value must never fall back to GUI mode.
+        assert!(matches!(
+            companion_args(
+                vec![
+                    "--scan".to_string(),
+                    "--timeout-ms".to_string(),
+                    "abc".to_string()
+                ]
+                .into_iter()
+            ),
+            CompanionLaunch::Invalid(msg) if msg.contains("--timeout-ms")
+        ));
     }
 
     #[test]
