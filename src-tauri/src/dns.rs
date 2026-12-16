@@ -18,6 +18,14 @@ const QTYPE_PTR: u16 = 12;
 const LOCAL_STUB_RESOLVER: &str = "127.0.0.53:53";
 
 /// Read up to two nameserver addresses from `/etc/resolv.conf`.
+fn resolver_endpoint(ip: &str) -> Option<String> {
+    match ip.parse::<std::net::IpAddr>().ok()? {
+        std::net::IpAddr::V4(addr) => Some(format!("{addr}:53")),
+        std::net::IpAddr::V6(addr) => Some(format!("[{addr}]:53")),
+    }
+}
+
+/// Read up to two nameserver addresses from /etc/resolv.conf.
 pub fn resolvconf_servers() -> Vec<String> {
     let Ok(text) = std::fs::read_to_string("/etc/resolv.conf") else {
         return Vec::new();
@@ -25,9 +33,8 @@ pub fn resolvconf_servers() -> Vec<String> {
     let mut servers = Vec::new();
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("nameserver") {
-            let ip = rest.trim().to_string();
-            if !ip.is_empty() {
-                servers.push(format!("{ip}:53"));
+            if let Some(endpoint) = resolver_endpoint(rest.trim()) {
+                servers.push(endpoint);
                 if servers.len() == 2 {
                     break;
                 }
@@ -81,7 +88,7 @@ fn platform_resolvers() -> Vec<String> {
         .unwrap_or_default();
     crate::discovery::resolvers_from_ipconfig(&output)
         .into_iter()
-        .map(|ip| format!("{ip}:53"))
+        .filter_map(|ip| resolver_endpoint(&ip))
         .collect()
 }
 
@@ -104,12 +111,9 @@ pub(crate) fn resolvers_from_scutil(output: &str) -> Vec<String> {
         // Split at the FIRST colon: the separator precedes any IPv6 address.
         if let Some((_, after)) = trimmed.split_once(':') {
             let value = after.trim();
-            let is_ip = value.parse::<std::net::Ipv4Addr>().is_ok()
-                || value.parse::<std::net::Ipv6Addr>().is_ok();
-            if is_ip {
-                let entry = format!("{value}:53");
+            if let Some(entry) = resolver_endpoint(value) {
                 if !servers.contains(&entry) {
-                    servers.push(format!("{value}:53"));
+                    servers.push(entry);
                 }
             }
         }
@@ -238,7 +242,7 @@ fn read_name(bytes: &[u8], start: usize, limit: Option<usize>) -> Option<(String
         }
         if len & 0xC0 == 0xC0 {
             let after = pos.checked_add(2)?;
-            if after > bytes.len() {
+            if after > bytes.len() || (!jumped && limit.is_some_and(|bound| after > bound)) {
                 return None;
             }
             // RFC 1035 §4.1.4: a compression pointer occupies exactly two
@@ -247,13 +251,11 @@ fn read_name(bytes: &[u8], start: usize, limit: Option<usize>) -> Option<(String
             let offset = ((len & 0x3F) << 8) | bytes[pos + 1] as usize;
             // The two pointer bytes are consumed by THIS name even when we
             // must report consumption past the pointer, not back at start.
-            if labels.is_empty() {
-                // Pure-pointer name (or first hop before any inline label):
-                // consumption extends past the pointer bytes.
-                end_pos = after.max(end_pos);
-            } else {
-                // Inline labels already consumed; the pointer merely jumps
-                // to another section — end stays at the original occurrence.
+            // The first pointer terminates the encoded name at the original
+            // occurrence, regardless of whether inline labels preceded it.
+            // Later pointer hops must not change the caller's packet position.
+            if !jumped {
+                end_pos = after;
             }
             jumps += 1;
             if jumps > 32 {
@@ -292,11 +294,16 @@ pub async fn ptr_lookup(name: &str, timeout: Duration) -> Option<String> {
     let id = rand_id();
     let query = build_ptr_query(id, name);
     for server in servers {
-        let socket = match tokio::net::UdpSocket::bind("0.0.0.0:0").await {
+        let Ok(server_addr) = server.parse::<std::net::SocketAddr>() else {
+            continue;
+        };
+        // A UDP socket must use the same address family as its resolver.
+        let bind_addr = if server_addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+        let socket = match tokio::net::UdpSocket::bind(bind_addr).await {
             Ok(s) => s,
             Err(_) => continue,
         };
-        if socket.connect(&server).await.is_err() {
+        if socket.connect(server_addr).await.is_err() {
             continue;
         }
         if socket.send(&query).await.is_err() {
@@ -437,6 +444,17 @@ mod tests {
     }
 
     #[test]
+    fn rejects_compression_pointer_crossing_ptr_rdlength() {
+        let mut response = question_and_answer("a.b.ip6.arpa", "router.lan");
+        let rdata_start = 12 + encoded_name_len("a.b.ip6.arpa") + 4 + 2 + 10;
+        response[rdata_start - 2] = 0;
+        response[rdata_start - 1] = 1; // only one byte declared, pointer needs two
+        response.splice(rdata_start.., [0xC0, 0x0C]);
+        // Keep the full pointer in the packet: only the RR's RDLENGTH is short.
+        assert!(parse_ptr_response(&response, 0x1234, "a.b.ip6.arpa").is_none());
+    }
+
+    #[test]
     fn rejects_compression_pointers_outside_packet_and_loops() {
         let resp = question_and_answer("a.b.ip6.arpa", "router.lan");
         let q_end = 12 + encoded_name_len("a.b.ip6.arpa") + 4;
@@ -455,7 +473,28 @@ mod tests {
         let output = "resolver #1\n  nameserver[0] : 192.168.1.1\n  nameserver[1] : fe80::1\n  nameserver[2] : 192.168.1.1\n  if_index : 6\n";
         assert_eq!(
             resolvers_from_scutil(output),
-            vec!["192.168.1.1:53".to_string(), "fe80::1:53".to_string()],
+            vec!["192.168.1.1:53".to_string(), "[fe80::1]:53".to_string()],
+        );
+    }
+
+    #[test]
+    fn resolver_endpoints_format_both_address_families() {
+        assert_eq!(resolver_endpoint("192.0.2.53").as_deref(), Some("192.0.2.53:53"));
+        assert_eq!(resolver_endpoint("2001:db8::53").as_deref(), Some("[2001:db8::53]:53"));
+        assert_eq!(resolver_endpoint("not-an-ip"), None);
+    }
+
+    #[test]
+    fn compressed_owner_with_inline_label_advances_past_pointer() {
+        let mut response = question_and_answer("a.b.ip6.arpa", "router.lan");
+        let owner_start = 12 + encoded_name_len("a.b.ip6.arpa") + 4;
+        // Encode "a" inline, then point at the question's "b.ip6.arpa".
+        // The encoded owner consumes four bytes; the decoder must return the
+        // byte immediately after the pointer, not owner_start.
+        response.splice(owner_start..owner_start + 2, [1, b'a', 0xC0, 0x0E]);
+        assert_eq!(
+            parse_ptr_response(&response, 0x1234, "a.b.ip6.arpa").as_deref(),
+            Some("router.lan")
         );
     }
 

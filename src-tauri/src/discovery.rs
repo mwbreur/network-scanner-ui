@@ -94,10 +94,11 @@ fn local_resolver() -> Option<Ipv4Addr> {
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default();
-        if let Some(first) = resolvers_from_ipconfig(&output).first() {
-            if let Ok(ip) = first.parse::<Ipv4Addr>() {
-                return Some(ip);
-            }
+        if let Some(ip) = resolvers_from_ipconfig(&output)
+            .iter()
+            .find_map(|server| server.parse::<Ipv4Addr>().ok())
+        {
+            return Some(ip);
         }
     }
     None
@@ -115,26 +116,38 @@ fn resolver_from_resolv_conf() -> Option<Ipv4Addr> {
     None
 }
 
-/// Parse real `ipconfig /all` output: every IPv4 value on a line that
-/// mentions a DNS server ("DNS Servers", "DNS-Server", "Serveurs DNS", ...),
-/// in the order the adapters list them. The label is localized on some
-/// systems, so any line containing "DNS" with a colon-separated IPv4 value
-/// is considered. Duplicate servers are dropped, order preserved.
+/// Parse real `ipconfig /all` output: DNS server addresses (IPv4 or IPv6)
+/// in adapter order. Windows prints additional DNS servers on continuation
+/// lines, so keep reading IP-only lines until the next labelled field.
+/// Duplicate servers are dropped while preserving order.
 #[allow(dead_code)] // used on Windows builds; unit-tested everywhere
 pub(crate) fn resolvers_from_ipconfig(output: &str) -> Vec<String> {
     let mut servers: Vec<String> = Vec::new();
+    let mut in_dns_block = false;
     for line in output.lines() {
-        if !line.to_ascii_uppercase().contains("DNS") {
-            continue;
-        }
-        // The value follows the last colon on the line.
-        if let Some((_, after)) = line.rsplit_once(':') {
-            for token in after.split_whitespace() {
-                let token = token.trim_matches(',');
-                if token.parse::<Ipv4Addr>().is_ok() && !servers.iter().any(|s| s == token) {
+        let is_dns_label = line.to_ascii_uppercase().contains("DNS");
+        let value = if is_dns_label {
+            in_dns_block = true;
+            line.split_once(':').map(|(_, after)| after)
+        } else if in_dns_block {
+            Some(line)
+        } else {
+            None
+        };
+        let Some(value) = value else { continue };
+        let mut saw_ip = false;
+        for token in value.split_whitespace() {
+            let token = token.trim_matches(|c: char| c == ',' || c == '[' || c == ']');
+            if token.parse::<std::net::IpAddr>().is_ok() {
+                saw_ip = true;
+                if !servers.iter().any(|s| s == token) {
                     servers.push(token.to_string());
                 }
             }
+        }
+        // A non-labelled continuation line with no IP ends the DNS block.
+        if !is_dns_label && !saw_ip {
+            in_dns_block = false;
         }
     }
     servers
@@ -144,8 +157,8 @@ pub(crate) fn resolvers_from_ipconfig(output: &str) -> Vec<String> {
 #[allow(dead_code)] // used on Windows builds; unit-tested everywhere
 fn resolver_from_ipconfig(output: &str) -> Option<Ipv4Addr> {
     resolvers_from_ipconfig(output)
-        .first()
-        .and_then(|ip| ip.parse::<Ipv4Addr>().ok())
+        .iter()
+        .find_map(|ip| ip.parse::<Ipv4Addr>().ok())
 }
 
 /// Append a DNS-encoded name (length-prefixed labels, zero terminator).
@@ -748,6 +761,23 @@ mod tests {
         assert_eq!(
             resolvers_from_ipconfig(&output),
             vec!["192.168.1.1".to_string(), "192.168.1.2".to_string()],
+        );
+    }
+
+    #[test]
+    fn parses_ipv6_and_continuation_dns_servers_from_ipconfig() {
+        let output = "Windows IP Configuration\n"
+            .to_string()
+            + "      DNS Servers . . . . . . . . . . : 192.168.1.1\n"
+            + "                                      2001:4860:4860::8888\n"
+            + "                                      192.168.1.1\n"
+            + "      Description . . . . . . . . . : Ethernet\n";
+        assert_eq!(
+            resolvers_from_ipconfig(&output),
+            vec![
+                "192.168.1.1".to_string(),
+                "2001:4860:4860::8888".to_string(),
+            ],
         );
     }
 }
