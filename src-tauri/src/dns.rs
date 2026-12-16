@@ -447,13 +447,11 @@ mod tests {
     fn rejects_compression_pointer_crossing_ptr_rdlength() {
         let mut response = question_and_answer("a.b.ip6.arpa", "router.lan");
         let rdata_start = 12 + encoded_name_len("a.b.ip6.arpa") + 4 + 2 + 10;
-        let rdlength_offset = rdata_start - 2;
         response[rdata_start - 2] = 0;
         response[rdata_start - 1] = 1; // only one byte declared, pointer needs two
         response.splice(rdata_start.., [0xC0, 0x0C]);
         // Keep the full pointer in the packet: only the RR's RDLENGTH is short.
         assert!(parse_ptr_response(&response, 0x1234, "a.b.ip6.arpa").is_none());
-        let _ = rdlength_offset;
     }
 
     #[test]
