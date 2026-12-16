@@ -1206,27 +1206,18 @@ fn wake_on_lan(mac: String) -> Result<(), String> {
 pub fn run() {
     // Companion mode (issue #47): when launched as `network-scanner --scan …`
     // an OS-native scheduler owns the timing; run ONE headless scan and exit.
-    match crate::companion::companion_args(std::env::args().skip(1)) {
-        crate::companion::CompanionLaunch::Scan(args) => {
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .expect("tokio runtime for companion scan");
-            match runtime.block_on(crate::companion::run_companion_entry(args)) {
-                Ok(code) => std::process::exit(code),
-                Err(error) => {
-                    eprintln!("scan failed: {error}");
-                    std::process::exit(1);
-                }
+    if let Some(args) = crate::companion::companion_args(std::env::args().skip(1)) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime for companion scan");
+        match runtime.block_on(crate::companion::run_companion_entry(args)) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("scan failed: {error}");
+                std::process::exit(1);
             }
         }
-        // Issue #75: malformed scheduler arguments must fail loudly with a
-        // non-zero exit instead of silently starting the GUI.
-        crate::companion::CompanionLaunch::Invalid(reason) => {
-            eprintln!("companion: {reason}");
-            std::process::exit(2);
-        }
-        crate::companion::CompanionLaunch::Gui => {}
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
