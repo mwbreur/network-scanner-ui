@@ -60,7 +60,9 @@ pub struct PreflightSummary {
     pub port_count: usize,
     /// target_count * port_count — the TCP probes the scan will send.
     pub probe_count: usize,
-    /// True when every target contains the local adapter address.
+    /// True when every expanded target lies inside at least one local
+    /// interface prefix (proper CIDR containment; false when no local
+    /// interface is known).
     pub all_targets_local: bool,
     pub local_ip: Option<String>,
 }
@@ -175,24 +177,68 @@ pub fn validate_profile(profile: &ScanProfile) -> Result<ScanProfile, String> {
     })
 }
 
+/// CIDR mask for a prefix length in /0../32. Written to avoid shift overflow:
+/// /32 keeps every bit, /0 clears every bit. Lengths above 32 clamp to /32.
+fn prefix_mask(prefix_len: u8) -> u32 {
+    let prefix = prefix_len.min(32);
+    if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix as u32)
+    }
+}
+
+/// True when `target` lies inside the network `addr/prefix_len`.
+///
+/// This replaces the old "compare the first three octets" approximation,
+/// which was wrong in both directions: a /32 point-to-point interface shares
+/// its first three octets with a whole /24 (false all-local), and a wider
+/// mask such as /16 contains hosts whose third octet differs from the
+/// interface's own (false not-all-local).
+pub fn target_in_prefix(target: Ipv4Addr, addr: Ipv4Addr, prefix_len: u8) -> bool {
+    let mask = prefix_mask(prefix_len);
+    (u32::from(target) & mask) == (u32::from(addr) & mask)
+}
+
+/// True when every target host is contained in at least one local interface
+/// prefix. An empty prefix list means no local interface is known and the
+/// safety gate fails closed.
+pub fn all_targets_in_local_prefixes(
+    targets: &[Ipv4Addr],
+    local_prefixes: &[(Ipv4Addr, u8)],
+) -> bool {
+    !local_prefixes.is_empty()
+        && targets
+            .iter()
+            .all(|t| local_prefixes.iter().any(|(addr, len)| target_in_prefix(*t, *addr, *len)))
+}
+
 /// Build the pre-flight summary the UI must show before starting a scan.
+///
+/// `local_prefixes` are (address, prefix-length) pairs of the local IPv4
+/// interfaces. `all_targets_local` is true only when every expanded target
+/// lies inside at least one of those prefixes — proper CIDR containment,
+/// /32 and arbitrary masks included. With no known local interface the gate
+/// fails closed (false), so remote space is never assumed safe by accident.
 pub fn preflight(
     profile: &ScanProfile,
-    local_ip: Option<Ipv4Addr>,
+    local_prefixes: &[(Ipv4Addr, u8)],
 ) -> Result<PreflightSummary, String> {
     let validated = validate_profile(profile)?;
     let hosts = expand_targets(&validated.targets)?;
-    let all_local = match local_ip {
-        Some(ip) => hosts.iter().all(|h| h.octets()[0..3] == ip.octets()[0..3]),
-        None => false,
-    };
+    let all_local = all_targets_in_local_prefixes(&hosts, local_prefixes);
+    // Most specific interface owns the display slot; None when nothing known.
+    let local_ip = local_prefixes
+        .iter()
+        .max_by_key(|(_, len)| *len)
+        .map(|(addr, _)| addr.to_string());
     Ok(PreflightSummary {
         profile_name: validated.name,
         target_count: hosts.len(),
         port_count: validated.ports.len(),
         probe_count: hosts.len() * validated.ports.len(),
         all_targets_local: all_local,
-        local_ip: local_ip.map(|ip| ip.to_string()),
+        local_ip,
     })
 }
 
@@ -299,19 +345,93 @@ mod tests {
     }
 
     #[test]
+    fn containment_handles_32_and_arbitrary_masks() {
+        let lo = Ipv4Addr::new(10, 0, 0, 5);
+        // /32 point-to-point: only the exact address is inside.
+        assert!(target_in_prefix(Ipv4Addr::new(10, 0, 0, 5), lo, 32));
+        assert!(!target_in_prefix(Ipv4Addr::new(10, 0, 0, 6), lo, 32));
+        // Arbitrary mask /20 (255.255.240.0).
+        assert!(target_in_prefix(Ipv4Addr::new(10, 0, 12, 5), lo, 20));
+        assert!(!target_in_prefix(Ipv4Addr::new(10, 0, 32, 5), lo, 20));
+        // /31 keeps both addresses of the pair.
+        assert!(target_in_prefix(Ipv4Addr::new(10, 0, 0, 4), lo, 31));
+        // Wider /16: the third octet may differ from the interface's own.
+        assert!(target_in_prefix(
+            Ipv4Addr::new(192, 168, 9, 9),
+            Ipv4Addr::new(192, 168, 5, 5),
+            16
+        ));
+        // /0 contains everything; over-long lengths clamp instead of panicking.
+        assert!(target_in_prefix(Ipv4Addr::new(8, 8, 8, 8), lo, 0));
+        assert!(target_in_prefix(lo, lo, 40));
+    }
+
+    #[test]
+    fn all_targets_local_gate_catches_both_error_directions() {
+        // False positive of the old first-3-octets gate: a /32 interface
+        // shares the first three octets with a whole /24 but contains only
+        // itself, so the old gate falsely reported all-local.
+        let hosts_24 = expand_targets(&["192.168.1.0/24".to_string()]).unwrap();
+        assert!(!all_targets_in_local_prefixes(
+            &hosts_24,
+            &[(Ipv4Addr::new(192, 168, 1, 10), 32)]
+        ));
+
+        // False negative of the old gate: a /16 interface contains hosts
+        // whose third octet differs, which the old gate called non-local.
+        let hosts_far = expand_targets(&["192.168.9.0/30".to_string()]).unwrap();
+        assert!(all_targets_in_local_prefixes(
+            &hosts_far,
+            &[(Ipv4Addr::new(192, 168, 5, 5), 16)]
+        ));
+
+        // The issue's literal example: 10.0.0.5 vs local 192.168.1.10 is
+        // not contained — the gate must say false.
+        let single = vec![Ipv4Addr::new(10, 0, 0, 5)];
+        assert!(!all_targets_in_local_prefixes(
+            &single,
+            &[(Ipv4Addr::new(192, 168, 1, 10), 24)]
+        ));
+
+        // Mixed interfaces: each target needs only one containing prefix.
+        let mixed = vec![Ipv4Addr::new(192, 168, 1, 7), Ipv4Addr::new(10, 2, 0, 3)];
+        assert!(all_targets_in_local_prefixes(
+            &mixed,
+            &[
+                (Ipv4Addr::new(192, 168, 1, 10), 24),
+                (Ipv4Addr::new(10, 2, 0, 1), 16),
+            ]
+        ));
+
+        // No local interface known: fails closed.
+        assert!(!all_targets_in_local_prefixes(&single, &[]));
+    }
+
+    #[test]
     fn preflight_counts_probes_and_flags_remote_targets() {
         let p = profile(vec!["192.168.1.0/30"], vec![80, 443]);
-        let summary = preflight(&p, Some(Ipv4Addr::new(192, 168, 1, 10))).unwrap();
+        let summary = preflight(&p, &[(Ipv4Addr::new(192, 168, 1, 10), 24)]).unwrap();
         assert_eq!(summary.target_count, 4);
         assert_eq!(summary.probe_count, 8);
         assert!(summary.all_targets_local);
+        assert_eq!(summary.local_ip.as_deref(), Some("192.168.1.10"));
+
+        // Same profile, but the local interface is a /32: the /30 targets
+        // are no longer contained, so confirmation is required.
+        let narrow = preflight(&p, &[(Ipv4Addr::new(192, 168, 1, 10), 32)]).unwrap();
+        assert!(!narrow.all_targets_local);
 
         let remote = profile(vec!["10.9.9.0/30"], vec![80]);
-        let summary = preflight(&remote, Some(Ipv4Addr::new(192, 168, 1, 10))).unwrap();
+        let summary = preflight(&remote, &[(Ipv4Addr::new(192, 168, 1, 10), 24)]).unwrap();
         assert!(
             !summary.all_targets_local,
             "confirmation should be required"
         );
+
+        // No local interface at all: fails closed, no local_ip shown.
+        let none = preflight(&p, &[]).unwrap();
+        assert!(!none.all_targets_local);
+        assert!(none.local_ip.is_none());
     }
 
     #[test]

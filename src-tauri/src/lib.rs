@@ -357,13 +357,30 @@ pub(crate) async fn scan_host(ip: Ipv4Addr, ports: &[u16], timeout_ms: u64) -> O
     }
 }
 
+/// Local interface (address, prefix length) pairs for the pre-flight
+/// containment gate: every enumerated non-loopback AF_INET address whose
+/// platform reported a valid contiguous mask. Empty when enumeration yields
+/// nothing usable, which makes the gate fail closed.
+fn local_ipv4_prefixes() -> Vec<(Ipv4Addr, u8)> {
+    crate::ipv4_discover::enumerate()
+        .into_iter()
+        .filter(|a| !a.addr.is_loopback() && !a.addr.is_unspecified())
+        .filter_map(|a| {
+            let len = a.netmask.as_ref().and_then(crate::ipv4_discover::prefix_len_from_v4_mask)?;
+            Some((a.addr, len))
+        })
+        .collect()
+}
+
 /// Pre-flight summary for a profile: exact scope and probe count, so the UI
-/// can show what will happen before anything is sent on the wire.
+/// can show what will happen before anything is sent on the wire. The
+/// all-local flag uses proper CIDR containment against the local interface
+/// prefixes above instead of a first-three-octets approximation (issue #76).
 #[tauri::command]
 fn preflight_scan_profile(profile_json: String) -> Result<profiles::PreflightSummary, String> {
     let profile: profiles::ScanProfile =
         serde_json::from_str(&profile_json).map_err(|e| format!("Invalid profile JSON: {e}"))?;
-    profiles::preflight(&profile, get_local_ip(None))
+    profiles::preflight(&profile, &local_ipv4_prefixes())
 }
 
 /// Validate a profile without scanning (used by the profile editor).
