@@ -30,8 +30,9 @@ import {
 } from "@/lib/device-identity";
 import { mergeHostMaps } from "@/lib/ipv6";
 import { useScheduleRunner } from "@/hooks/useScheduleRunner";
-import { schedulerStatus as fetchSchedulerStatus, enableScheduler, disableScheduler, type OsSchedulerStatus } from "@/lib/backend";
-import type { HostState, AppState, HostInfo } from "@/types";
+import { schedulerStatus as fetchSchedulerStatus, enableScheduler, disableScheduler, discoverMulticast, type OsSchedulerStatus } from "@/lib/backend";
+import { mergeDiscoveredDevices } from "@/lib/discovery-merge";
+import type { HostState, AppState, HostInfo, DiscoverySource } from "@/types";
 
 function App() {
   // Draggable divider between the host list and detail panels; width persists.
@@ -55,13 +56,19 @@ function App() {
   });
   const scanOptionsRef = useRef(scanOptions);
   scanOptionsRef.current = scanOptions;
+  // Provenance of each host's identity claim from multicast discovery (#46):
+  // ip -> source. Not persisted — it describes the last scan only.
+  const [discoverySources, setDiscoverySources] = useState<Record<string, DiscoverySource>>({});
 
-  const updateScanOptions = useCallback((ports: number[] | null, subnet: string | null, monitorInterval?: number, ipv6Prefixes?: SelectedIpv6Prefix[]) => {
+  const updateScanOptions = useCallback((ports: number[] | null, subnet: string | null, monitorInterval?: number, ipv6Prefixes?: SelectedIpv6Prefix[], discovery?: { mdns: boolean; ssdp: boolean }) => {
     const next: ScanOptions = {
       ports: ports ?? undefined,
       subnet: subnet ?? undefined,
       // Keep the previous v6 selection when the caller omits the field.
       ipv6Prefixes: ipv6Prefixes ?? scanOptionsRef.current.ipv6Prefixes,
+      // Multicast discovery (issue #46): off unless explicitly enabled.
+      mdns: discovery?.mdns ?? scanOptionsRef.current.mdns,
+      ssdp: discovery?.ssdp ?? scanOptionsRef.current.ssdp,
     };
     setScanOptions(next);
     localStorage.setItem("nsr-scan-options", JSON.stringify(next));
@@ -246,6 +253,21 @@ function App() {
 
       // A scan stopped via Stop returns only the hosts found so far; persistScanOutcome
       // marks it "cancelled" and keeps the old baseline (no mass-removal false positives).
+      // Multicast discovery (issue #46): opt-in read-only mDNS/SSDP listen, merged as
+      // presence-only identity claims. Failures are non-fatal — TCP scan stands alone.
+      const { mdns: useMdns, ssdp: useSsdp } = scanOptionsRef.current;
+      if (useMdns || useSsdp) {
+        try {
+          const discovery = await discoverMulticast(Boolean(useMdns), Boolean(useSsdp));
+          result.hosts = mergeDiscoveredDevices(discovery.devices, result.hosts);
+          setDiscoverySources(Object.fromEntries(discovery.devices.map((d) => [d.ip, d.source])));
+        } catch (err) {
+          console.warn("Multicast discovery failed:", err);
+          setDiscoverySources({});
+        }
+      } else {
+        setDiscoverySources({});
+      }
       const cancelled = cancelledScanRef.current;
       cancelledScanRef.current = false;
       const baseline = previousHostsRef.current;
@@ -481,7 +503,7 @@ function App() {
             ))}
           </div>
           {rightView === 'details' ? (
-            <HostDetail host={selectedHost} />
+            <HostDetail host={selectedHost} discoveredVia={discoverySources[selectedHost?.ip ?? ""]} />
           ) : (
             <Suspense fallback={<div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">Loading topology…</div>}>
               <TopologyView
@@ -569,6 +591,8 @@ function App() {
         initialSubnet={scanOptions.subnet ?? null}
         initialMonitorInterval={monitorInterval}
         initialIpv6Prefixes={scanOptions.ipv6Prefixes ?? []}
+        initialMdns={Boolean(scanOptions.mdns)}
+        initialSsdp={Boolean(scanOptions.ssdp)}
         schedulerStatus={osScheduler}
         onSchedulerToggle={handleSchedulerToggle}
         onClose={() => setSettingsOpen(false)}

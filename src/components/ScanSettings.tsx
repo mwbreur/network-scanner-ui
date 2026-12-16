@@ -14,12 +14,15 @@ interface ScanSettingsProps {
   initialSubnet: string | null; // null = auto-detect local /24
   initialMonitorInterval: number; // seconds between scans, 0 = off
   initialIpv6Prefixes: SelectedIpv6Prefix[]; // explicit v6 prefixes and optional interface scope
+  /** Opt-in multicast discovery listeners (issue #46); off by default. */
+  initialMdns: boolean;
+  initialSsdp: boolean;
   /** OS-native scheduled scan state (issue #70); null while still loading. */
   schedulerStatus: import("@/lib/backend").OsSchedulerStatus | null;
   /** Toggle the OS scheduler registration; called with the desired enabled state. */
   onSchedulerToggle: (enabled: boolean) => void;
   onClose: () => void;
-  onSave: (ports: number[] | null, subnet: string | null, monitorInterval: number, ipv6Prefixes: SelectedIpv6Prefix[]) => void;
+  onSave: (ports: number[] | null, subnet: string | null, monitorInterval: number, ipv6Prefixes: SelectedIpv6Prefix[], discovery: { mdns: boolean; ssdp: boolean }) => void;
 }
 
 function parsePorts(input: string): { ports: number[] | null } | { error: string } {
@@ -39,11 +42,13 @@ function parsePorts(input: string): { ports: number[] | null } | { error: string
   return { ports: [...seen].sort((a, b) => a - b) };
 }
 
-export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitorInterval, initialIpv6Prefixes, schedulerStatus, onSchedulerToggle, onClose, onSave }: ScanSettingsProps) {
+export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitorInterval, initialIpv6Prefixes, initialMdns, initialSsdp, schedulerStatus, onSchedulerToggle, onClose, onSave }: ScanSettingsProps) {
   const [portsText, setPortsText] = useState("");
   const [subnetText, setSubnetText] = useState("");
   const [monitorInterval, setMonitorInterval] = useState(0);
   const [ipv6Prefixes, setIpv6Prefixes] = useState<SelectedIpv6Prefix[]>([]);
+  const [mdnsEnabled, setMdnsEnabled] = useState(initialMdns);
+  const [ssdpEnabled, setSsdpEnabled] = useState(initialSsdp);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -52,9 +57,11 @@ export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitor
       setSubnetText(initialSubnet ?? "");
       setMonitorInterval(initialMonitorInterval);
       setIpv6Prefixes(initialIpv6Prefixes);
+      setMdnsEnabled(initialMdns);
+      setSsdpEnabled(initialSsdp);
       setError(null);
     }
-  }, [open, initialPorts, initialSubnet, initialMonitorInterval, initialIpv6Prefixes]);
+  }, [open, initialPorts, initialSubnet, initialMonitorInterval, initialIpv6Prefixes, initialMdns, initialSsdp]);
 
   useEffect(() => {
     if (!open) return;
@@ -74,7 +81,7 @@ export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitor
       return;
     }
     const subnet = subnetText.trim() || null;
-    onSave(parsed.ports, subnet, monitorInterval, ipv6Prefixes);
+    onSave(parsed.ports, subnet, monitorInterval, ipv6Prefixes, { mdns: mdnsEnabled, ssdp: ssdpEnabled });
     onClose();
   };
 
@@ -149,12 +156,48 @@ export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitor
 
           {/* IPv6 (issue #14): explicit prefix selection, swept after the v4 scan. */}
           <Ipv6Settings value={ipv6Prefixes} onChange={setIpv6Prefixes} />
+
+          {/* Multicast discovery (issue #46): read-only listeners; a device that
+              answers is merged as identity evidence, never claimed as "up". */}
+          <div className="rounded-md border border-border p-3">
+            <p className="text-sm font-medium">Multicast discovery</p>
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <label htmlFor="mdns-toggle" className="text-xs font-medium">mDNS listen</label>
+                <p className="text-xs text-muted-foreground">
+                  Passively listens to announcements on 224.0.0.251:5353 and identifies hosts by name. Read-only — nothing is sent.
+                </p>
+              </div>
+              <input
+                id="mdns-toggle"
+                type="checkbox"
+                checked={mdnsEnabled}
+                onChange={(e) => setMdnsEnabled(e.target.checked)}
+                className="h-4 w-4 shrink-0 accent-primary"
+              />
+            </div>
+            <div className="mt-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <label htmlFor="ssdp-toggle" className="text-xs font-medium">SSDP / UPnP query</label>
+                <p className="text-xs text-muted-foreground">
+                  Sends one standard M-SEARCH to 239.255.255.250:1900 and collects device advertisements (routers, media servers).
+                </p>
+              </div>
+              <input
+                id="ssdp-toggle"
+                type="checkbox"
+                checked={ssdpEnabled}
+                onChange={(e) => setSsdpEnabled(e.target.checked)}
+                className="h-4 w-4 shrink-0 accent-primary"
+              />
+            </div>
+          </div>
         </div>
 
         <div className="mt-6 flex items-center justify-between">
           <Button
             variant="ghost"
-            onClick={() => { setPortsText(DEFAULT_PORTS.join(", ")); setSubnetText(""); setMonitorInterval(0); setIpv6Prefixes([]); setError(null); }}
+            onClick={() => { setPortsText(DEFAULT_PORTS.join(", ")); setSubnetText(""); setMonitorInterval(0); setIpv6Prefixes([]); setMdnsEnabled(false); setSsdpEnabled(false); setError(null); }}
           >
             Reset defaults
           </Button>

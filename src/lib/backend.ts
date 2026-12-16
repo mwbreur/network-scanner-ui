@@ -5,7 +5,7 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { toWire, validateProfile, type PreflightSummary, type ScanProfile } from "@/lib/profiles";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { resolveDemoTargets, DEMO_LOCAL_LAST_OCTET } from "@/lib/demo-targets";
-import type { HostInfo, ScanProgress, ScanResult } from "@/types";
+import type { HostInfo, MulticastDiscoveryResult, ScanProgress, ScanResult } from "@/types";
 
 export const isTauri = "__TAURI_INTERNALS__" in window;
 
@@ -68,6 +68,10 @@ export interface ScanOptions {
   concurrency?: number;
   /** Explicit IPv6 prefixes to sweep after the IPv4 scan (issue #14). */
   ipv6Prefixes?: SelectedIpv6Prefix[];
+  /** Opt-in read-only mDNS listen merged into the next scan (issue #46). */
+  mdns?: boolean;
+  /** Opt-in read-only SSDP M-SEARCH merged into the next scan (issue #46). */
+  ssdp?: boolean;
 }
 
 // Demo-mode device intelligence so the browser build shows the same fields as
@@ -487,4 +491,40 @@ export async function enableScheduler(config: SchedulerConfig): Promise<OsSchedu
 export async function disableScheduler(): Promise<OsSchedulerStatus> {
   if (!isTauri) throw new Error("Scheduled scans need the desktop app");
   return tauriInvoke<OsSchedulerStatus>("disable_scheduler");
+}
+
+// ---- Multicast discovery (issue #46) ----
+
+/**
+ * Opt-in read-only mDNS/SSDP listen. On the desktop this runs one query and
+ * listens to whatever the LAN volunteers; in demo mode it returns a small set
+ * of plausible answers so the browser build shows the same merge behaviour.
+ */
+export async function discoverMulticast(
+  mdnsEnabled: boolean,
+  ssdpEnabled: boolean,
+  timeoutMs?: number
+): Promise<MulticastDiscoveryResult> {
+  if (isTauri) {
+    return tauriInvoke<MulticastDiscoveryResult>("discover_multicast", {
+      mdnsEnabled,
+      ssdpEnabled,
+      timeoutMs: timeoutMs ?? null,
+    });
+  }
+  // Demo mode: static samples that mirror the demo host map above.
+  const devices: MulticastDiscoveryResult["devices"] = [];
+  if (mdnsEnabled) {
+    devices.push(
+      { ip: "192.168.1.10", hostname: "win-workstation", mac: null, vendor: null, source: "mdns", detail: null },
+      { ip: "192.168.1.20", hostname: "printer-hp", mac: null, vendor: null, source: "mdns", detail: null }
+    );
+  }
+  if (ssdpEnabled) {
+    devices.push(
+      { ip: "192.168.1.1", hostname: null, mac: null, vendor: null, source: "ssdp", detail: "Linux/4.9 UPnP/1.0 DemoRouter/1.0" },
+      { ip: "192.168.1.30", hostname: null, mac: null, vendor: null, source: "ssdp", detail: "http://192.168.1.30:49152/description.xml" }
+    );
+  }
+  return { devices, durationMs: timeoutMs ?? 2500 };
 }

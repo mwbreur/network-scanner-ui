@@ -17,6 +17,25 @@ export interface HostInfo {
   vendor?: string | null;
 }
 
+/** Which multicast protocol reported a host's identity (issue #46). */
+export type DiscoverySource = 'mdns' | 'ssdp';
+
+export interface DiscoveredDevice {
+  ip: string;
+  hostname?: string | null;
+  mac?: string | null;
+  vendor?: string | null;
+  /** Provenance of the identity claim. */
+  source: DiscoverySource;
+  /** SSDP hint (SERVER/LOCATION header), when one was advertised. */
+  detail?: string | null;
+}
+
+export interface MulticastDiscoveryResult {
+  devices: DiscoveredDevice[];
+  durationMs: number;
+}
+
 export interface HostState {
   ip: string;
   info: HostInfo;
