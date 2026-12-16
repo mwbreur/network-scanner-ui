@@ -72,6 +72,8 @@ export function normalizeMac(raw: string | null | undefined): string | null {
   }
   if (/^00:00:00:00:00:00$/.test(s)) return null;
   if (/^ff:ff:ff:ff:ff:ff$/.test(s)) return null;
+  // IEEE I/G bit: group/multicast addresses are not individual host MACs.
+  if ((parseInt(s.slice(0, 2), 16) & 0x01) !== 0) return null;
   return s;
 }
 
