@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-16 (beta)
+
+### Added
+
+- **Docker image published to GitHub Container Registry with every release tag**: a slim headless image running the `--scan` companion mode (JSON report on stdout, exit 0/1) for cron/systemd-timer scheduled scans — `ghcr.io/mwbreur/network-scanner-ui:<tag>`; stable tags additionally get `:latest`. See README "Headless scans (cron / Docker)".
+
+### Changed
+
+- **Automated release workflow**: any `v*` tag now builds Tauri installers (Linux `.deb`/AppImage, Windows `.msi`, macOS `.dmg`) and attaches them to the GitHub release; prereleases are marked automatically for tags containing `-`.
 ## [0.1.0] - 2026-12-16 (beta)
 
 First public beta of the Tauri network scanner: inventory, scanning, monitoring and identity management across IPv4 and IPv6. Desktop bundles are built manually with `npm run tauri build`; the GitHub prerelease carries source-level artifacts while packaging is finalized.
