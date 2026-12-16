@@ -20,6 +20,12 @@ import { ScanProgressBar } from "@/components/ScanProgressBar";
 import { cn, parseSubnet, sameHostInfo } from "@/lib/utils";
 import { usePanelWidth } from "@/lib/usePanelWidth";
 import { persistScanOutcome } from "@/lib/scan-outcome";
+import {
+  buildInventory,
+  reconcileRegistry,
+  loadDeviceRegistry,
+  saveDeviceRegistry,
+} from "@/lib/device-identity";
 import { mergeHostMaps } from "@/lib/ipv6";
 import { useScheduleRunner } from "@/hooks/useScheduleRunner";
 import type { HostState, AppState, HostInfo } from "@/types";
@@ -217,6 +223,13 @@ function App() {
       if (!cancelled) previousHostsRef.current = result.hosts;
 
       const counts = persistScanOutcome(result, baseline, cancelled);
+      // Device identity registry (issue #48): MAC-keyed merges and per-device
+      // IP history, persisted so a DHCP address change stays traceable across
+      // rescans and app restarts. Best-effort: storage may be unavailable.
+      const identityNow = Date.now();
+      saveDeviceRegistry(
+        reconcileRegistry(loadDeviceRegistry(), buildInventory(result.hosts, identityNow), identityNow),
+      );
       setHistoryVersion(v => v + 1);
       setScanSummary(counts);
 

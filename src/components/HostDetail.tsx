@@ -11,6 +11,12 @@ import type { HostState } from "@/types";
 import { getPortServiceName, truncateBanner } from "@/lib/utils";
 import { HostTls } from "@/components/HostTls";
 import { HostFingerprint } from "@/components/HostFingerprint";
+import {
+  resolveDeviceIdentity,
+  loadDeviceRegistry,
+  loadDeviceAnnotations,
+  saveDeviceAnnotation,
+} from "@/lib/device-identity";
 
 interface HostDetailProps {
   host: HostState | null;
@@ -50,6 +56,62 @@ function WakeOnLanButton({ mac }: { mac: string }) {
       {state === "error" && "Failed — retry"}
       {state === "idle" && "Wake"}
     </Button>
+  );
+}
+
+// Stable device identity panel (issue #48): shows the merge key and its
+// confidence, the addresses this device has been seen at, and lets the user
+// attach an alias/type. The editor persists under the stable identity key,
+// so it follows the device even when its IP changes via DHCP.
+const inputClass = "rounded border border-border bg-background px-2 py-1.5 text-xs text-foreground";
+
+function DeviceIdentitySection({ host }: { host: HostState }) {
+  const identity = resolveDeviceIdentity(host.info, host.ip);
+  const record = loadDeviceRegistry()[identity.key];
+  const existing = loadDeviceAnnotations()[identity.key];
+  const [displayName, setDisplayName] = useState(existing?.displayName ?? "");
+  const [deviceType, setDeviceType] = useState(existing?.deviceType ?? "");
+  const [flash, setFlash] = useState(false);
+
+  const save = () => {
+    saveDeviceAnnotation(identity.key, { displayName, deviceType });
+    setFlash(true);
+    window.setTimeout(() => setFlash(false), 1500);
+  };
+
+  const confidenceLabel =
+    identity.confidence === "high" ? "High confidence" :
+    identity.confidence === "medium" ? "Medium confidence" : "Low confidence";
+
+  return (
+    <div className="rounded-md border border-border p-3 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <h4 className="text-sm font-medium">Device Identity</h4>
+        <Badge variant="outline" className="text-xs">{confidenceLabel}</Badge>
+      </div>
+      <p className="font-mono text-xs text-muted-foreground break-all">{identity.key}</p>
+      {record && record.ips.length > 1 && (
+        <p className="text-xs text-muted-foreground">Seen at: {record.ips.join(", ")}</p>
+      )}
+      {identity.evidence.map((e) => (
+        <p key={e} className="text-xs text-muted-foreground">&bull; {e}</p>
+      ))}
+      {(existing?.displayName || existing?.deviceType) && (
+        <p className="text-xs">
+          {existing.displayName && <span className="font-medium">{existing.displayName}</span>}
+          {existing.deviceType && <span className="text-muted-foreground"> &middot; {existing.deviceType}</span>}
+        </p>
+      )}
+      <div className="flex items-center gap-2">
+        <input value={displayName} onChange={(e) => setDisplayName(e.target.value)}
+          placeholder="Alias (e.g. living-room TV)" className={`${inputClass} flex-1`} />
+        <input value={deviceType} onChange={(e) => setDeviceType(e.target.value)}
+          placeholder="Type (e.g. printer)" className={`${inputClass} flex-1`} />
+        <Button variant="outline" size="sm" onClick={save}>
+          {flash ? "Saved" : "Save"}
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -126,6 +188,7 @@ export function HostDetail({ host }: HostDetailProps) {
           <div className="space-y-6">
             <HostTls host={host} />
             <HostFingerprint host={host} />
+            <DeviceIdentitySection key={host.ip} host={host} />
             {ports.length === 0 ? (
               <div className="text-center py-8 text-muted-foreground">
                 <svg className="mx-auto h-8 w-8 mb-2 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
