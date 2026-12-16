@@ -1365,10 +1365,10 @@ fn companion_exe() -> String {
         .unwrap_or_else(|_| "network-scanner".to_string())
 }
 
-/// Status probe for the toggle UI. Reads only local state files — no process
-/// is spawned — so it is safe to call on every panel open.
+/// Status probe for the toggle UI. Local state files plus (on macOS only) one
+/// `launchctl print` query so `registered` reflects the agent's real state (#74).
 #[tauri::command]
-fn scheduler_status(app: AppHandle) -> Result<SchedulerStatus, String> {
+async fn scheduler_status(app: AppHandle) -> Result<SchedulerStatus, String> {
     let config: Option<scheduler::SchedulerConfig> = std::fs::read_to_string(scheduler_file(&app))
         .ok()
         .and_then(|raw| serde_json::from_str::<scheduler::SchedulerConfig>(&raw).ok());
@@ -1388,8 +1388,23 @@ fn scheduler_status(app: AppHandle) -> Result<SchedulerStatus, String> {
         "systemd user timers need a lingering session; without it scans only fire while logged in."
             .to_string()
     };
+    // #74: `registered` reflects the platform scheduler's actual state, not
+    // mere file existence. On macOS launchd is queried directly via
+    // `launchctl print`; a registration whose bootstrap failed reports as
+    // unregistered instead of "registered forever". Linux/Windows keep the
+    // registration-file semantics (their register/unregister already surface
+    // errors), so the cfg keeps those paths untouched.
+    #[cfg(target_os = "macos")]
+    let registered = if config.is_some() {
+        let uid = unsafe { libc_getuid() };
+        launchd_is_registered(uid).await?
+    } else {
+        false
+    };
+    #[cfg(not(target_os = "macos"))]
+    let registered = config.is_some();
     Ok(SchedulerStatus {
-        registered: config.is_some(),
+        registered,
         next_run_unix: next,
         last_result_unix: bg.as_ref().map(|r| r.ran_at_unix),
         last_host_count: bg.as_ref().map(|r| r.host_count),
@@ -1415,22 +1430,34 @@ async fn enable_scheduler(app: AppHandle, config_json: String) -> Result<Schedul
 
     // Idempotent refresh (#70): when an entry already exists at the same local
     // time, keep it untouched instead of churn-ing the OS registration.
+    // #74: on macOS the file alone is not proof of registration, so the
+    // launchd state decides; a missing/broken agent re-registers even when
+    // the requested time is unchanged. Linux/Windows keep #70 semantics.
     let existing: Option<(u8, u8)> = config_time_of(&app);
-    if scheduler::should_refresh_registration(existing, (hh, mm)) {
+    #[cfg(not(target_os = "macos"))]
+    let need_register = scheduler::should_refresh_registration(existing, (hh, mm));
+    #[cfg(target_os = "macos")]
+    let need_register = {
+        let uid = unsafe { libc_getuid() };
+        !launchd_is_registered(uid).await?
+            || scheduler::should_refresh_registration(existing, (hh, mm))
+    };
+    if need_register {
         register_with_platform(&invocation, hh, mm).await?;
     }
     std::fs::write(scheduler_file(&app), serde_json::to_string(&config).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    scheduler_status(app)
+    scheduler_status(app).await
 }
 
 /// Disable: unregister from the platform and drop the registration file.
-/// Unregistration failure still clears local state (best-effort cleanup).
+/// Unregistration failure is surfaced (#74) — a still-loaded agent must not
+/// be reported as disabled. Local file cleanup stays best-effort.
 #[tauri::command]
 async fn disable_scheduler(app: AppHandle) -> Result<SchedulerStatus, String> {
-    let _ = unregister_from_platform().await;
+    unregister_from_platform().await?;
     let _ = std::fs::remove_file(scheduler_file(&app));
-    scheduler_status(app)
+    scheduler_status(app).await
 }
 
 /// Platform dispatch shared by enable/disable. Each branch is cfg-gated so CI
@@ -1444,8 +1471,25 @@ async fn register_with_platform(inv: &scheduler::CompanionInvocation, hh: u8, mm
     std::fs::write(&plist_path, scheduler::launchd_plist(inv, hh, mm)).map_err(|e| e.to_string())?;
     let uid = unsafe { libc_getuid() };
     let _ = spawn_ok(&scheduler::launchctl_bootout_cmd(uid)).await; // best-effort unload of previous
-    let _ = spawn_ok(&scheduler::launchctl_bootstrap_cmd(uid, &plist_path)).await;
+    // #74: bootstrap failure must reach the caller — swallowing it made a
+    // failed registration look registered forever.
+    spawn_ok(&scheduler::launchctl_bootstrap_cmd(uid, &plist_path)).await?;
     Ok(())
+}
+
+/// #74: registration state straight from launchd. `launchctl print gui/<uid>/<label>`
+/// exits 0 only for a loaded agent; a spawn failure is an error the caller
+/// propagates, a non-zero exit means "not registered".
+#[cfg(target_os = "macos")]
+async fn launchd_is_registered(uid: u32) -> Result<bool, String> {
+    let cmd = scheduler::launchctl_print_cmd(uid);
+    let mut command = std::process::Command::new(&cmd[0]);
+    command.args(&cmd[1..]);
+    let out = tokio::task::spawn_blocking(move || command.output())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{} could not run: {}", cmd[0], e))?;
+    Ok(scheduler::launchd_registered(out.status.code()))
 }
 
 #[cfg(target_os = "macos")]
@@ -1453,7 +1497,12 @@ async fn unregister_from_platform() -> Result<(), String> {
     let home = dirs_home().map_err(|e| e.to_string())?;
     let plist_path = home.join("Library").join("LaunchAgents").join(format!("{}.plist", scheduler::LAUNCHD_LABEL));
     let uid = unsafe { libc_getuid() };
-    let _ = spawn_ok(&scheduler::launchctl_bootout_cmd(uid)).await;
+    // #74: only a genuinely loaded agent needs unloading; bootout of an
+    // absent agent fails harmlessly, but real failures propagate so disable
+    // never reports success on a still-loaded agent.
+    if launchd_is_registered(uid).await? {
+        spawn_ok(&scheduler::launchctl_bootout_cmd(uid)).await?;
+    }
     let _ = std::fs::remove_file(plist_path);
     Ok(())
 }
