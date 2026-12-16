@@ -1,0 +1,67 @@
+name: Release
+
+# Builds Tauri installers for Windows, macOS and Linux whenever a `v*` tag is
+# pushed and attaches them to the GitHub release for that tag. If no release
+# exists yet for the tag, one is created automatically; if a release was already
+# created manually (gh release create), the bundles are uploaded onto it.
+# Tags containing '-' (e.g. v0.2.0-beta1) produce prereleases; plain vX.Y.Z
+# tags produce full releases.
+#
+# Note: builds are unsigned — no code-signing or notarization secrets are
+# configured yet, and macos-latest targets the runner's native architecture.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bundle:
+    name: Bundle (${{ matrix.os }})
+    # Guard so a manual dispatch on a branch never touches releases.
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Release gate: keep the frontend suite green before bundling.
+      - name: Frontend tests
+        run: npm test
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install Tauri system dependencies (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential curl wget file libssl-dev libxdo-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev patchelf
+
+      - name: Build bundles and upload to the release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
