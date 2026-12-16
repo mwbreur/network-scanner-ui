@@ -24,6 +24,7 @@ import { sameHostInfo } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 import { SnapshotTab } from "@/components/HistorySnapshotsTab";
 import { DeviceTab } from "@/components/HistoryDevicesTab";
+import { DeviceManagementTab } from "@/components/HistoryDeviceManagementTab";
 import { ScheduleTab } from "@/components/HistorySchedulesTab";
 
 interface HistoryPanelProps {
@@ -42,7 +43,7 @@ function timeAgo(timestamp: number): string {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
-type Tab = "scans" | "snapshots" | "devices" | "schedules";
+type Tab = "scans" | "snapshots" | "devices" | "manage" | "schedules";
 
 export function HistoryPanel({ open, version, onClose }: HistoryPanelProps) {
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
@@ -148,7 +149,7 @@ export function HistoryPanel({ open, version, onClose }: HistoryPanelProps) {
 
         {isTauri && (
           <div className="flex gap-1 border-b border-border px-6 pt-2" role="tablist">
-            {(["scans", "snapshots", "devices", "schedules"] as Tab[]).map((t) => (
+            {(["scans", "snapshots", "devices", "manage", "schedules"] as Tab[]).map((t) => (
               <button
                 key={t}
                 role="tab"
@@ -183,6 +184,8 @@ export function HistoryPanel({ open, version, onClose }: HistoryPanelProps) {
             />
           ) : isTauri && tab === "devices" ? (
             <DeviceTab timelines={timelines} />
+          ) : isTauri && tab === "manage" ? (
+            <DeviceManagementTab version={version} />
           ) : isTauri && tab === "schedules" ? (
             <ScheduleTab schedules={schedules} onChange={updateSchedules} />
           ) : entries.length === 0 ? (

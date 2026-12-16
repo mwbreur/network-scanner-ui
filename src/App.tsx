@@ -20,11 +20,13 @@ import { ScanProgressBar } from "@/components/ScanProgressBar";
 import { cn, parseSubnet, sameHostInfo } from "@/lib/utils";
 import { usePanelWidth } from "@/lib/usePanelWidth";
 import { persistScanOutcome } from "@/lib/scan-outcome";
+import { enrichEvidence } from "@/lib/device-management";
 import {
   buildInventory,
   reconcileRegistry,
   loadDeviceRegistry,
   saveDeviceRegistry,
+  resolveDeviceIdentity,
 } from "@/lib/device-identity";
 import { mergeHostMaps } from "@/lib/ipv6";
 import { useScheduleRunner } from "@/hooks/useScheduleRunner";
@@ -227,9 +229,14 @@ function App() {
       // IP history, persisted so a DHCP address change stays traceable across
       // rescans and app restarts. Best-effort: storage may be unavailable.
       const identityNow = Date.now();
-      saveDeviceRegistry(
-        reconcileRegistry(loadDeviceRegistry(), buildInventory(result.hosts, identityNow), identityNow),
-      );
+      let registry = reconcileRegistry(loadDeviceRegistry(), buildInventory(result.hosts, identityNow), identityNow);
+      // Issue #54: hostname/vendor/open ports/service banners SUPPORT existing
+      // attributions with fresh evidence lines (never new merge keys).
+      for (const [ip, info] of Object.entries(result.hosts)) {
+        const identity = resolveDeviceIdentity(info, ip);
+        registry = enrichEvidence(registry, identity.key, info);
+      }
+      saveDeviceRegistry(registry);
       setHistoryVersion(v => v + 1);
       setScanSummary(counts);
 
