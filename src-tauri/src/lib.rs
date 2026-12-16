@@ -11,6 +11,7 @@ use tokio::net::TcpStream;
 mod discovery;
 mod dns;
 mod fingerprint;
+mod ipv4_discover;
 mod ipv6;
 mod ipv6_discover;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -129,7 +130,25 @@ struct ScanState {
 
 type ScanStateMutex = Arc<Mutex<ScanState>>;
 
-fn get_local_ip() -> Option<Ipv4Addr> {
+/// Identify the local IPv4 adapter address for this machine (issue #42).
+///
+/// Order of preference:
+/// 1. Enumerate real adapter addresses per platform (getifaddrs on Unix/macOS,
+///    GetAdaptersAddresses on Windows) and pick a scannable one — no default
+///    route required, so offline/isolated LANs keep working.
+/// 2. Fall back to route-based identification toward an on-link probe derived
+///    from an explicitly supplied target CIDR (never a public destination).
+/// 3. Last resort: the historical connect-to-8.8.8.8 trick, kept only for
+///    machines whose stacks defeat both enumerations above.
+fn get_local_ip(target_probe: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+    if let Some(picked) = crate::ipv4_discover::pick_scannable(crate::ipv4_discover::enumerate()) {
+        return Some(picked.addr);
+    }
+    if let Some(probe) = target_probe
+        && let Some(ip) = crate::ipv4_discover::local_ip_via_route(probe)
+    {
+        return Some(ip);
+    }
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;
     match socket.local_addr().ok()?.ip() {
@@ -310,7 +329,7 @@ async fn scan_host(ip: Ipv4Addr, ports: &[u16], timeout_ms: u64) -> Option<(Stri
 fn preflight_scan_profile(profile_json: String) -> Result<profiles::PreflightSummary, String> {
     let profile: profiles::ScanProfile =
         serde_json::from_str(&profile_json).map_err(|e| format!("Invalid profile JSON: {e}"))?;
-    profiles::preflight(&profile, get_local_ip())
+    profiles::preflight(&profile, get_local_ip(None))
 }
 
 /// Validate a profile without scanning (used by the profile editor).
@@ -344,6 +363,27 @@ async fn start_scan(
         .as_millis() as u64;
     let started = Instant::now();
 
+    // Issue #42: resolve the local adapter without requiring a public route.
+    // Enumeration (getifaddrs / GetAdaptersAddresses) needs no default route at
+    // all; an explicitly supplied subnet gives an on-link probe for the route
+    // fallback; the historical public-route trick stays only as a last resort.
+    let probe = subnet
+        .as_deref()
+        .and_then(|raw| raw.split('/').next())
+        .and_then(|base| base.trim().parse::<Ipv4Addr>().ok())
+        .or_else(|| parse_subnet_prefix(subnet.as_deref(), Ipv4Addr::UNSPECIFIED).ok()
+            .map(|p| Ipv4Addr::new(p[0], p[1], p[2], 255)));
+    let local_ip = match get_local_ip(probe) {
+        Some(ip) => ip,
+        None => {
+            if let Ok(mut scan_state) = state.lock() {
+                scan_state.is_scanning = false;
+                scan_state.should_stop = false;
+            }
+            return Err("Could not identify local network adapter".to_string());
+        }
+    };
+
     {
         let mut scan_state = state.lock().map_err(|e| e.to_string())?;
 
@@ -354,17 +394,6 @@ async fn start_scan(
         scan_state.is_scanning = true;
         scan_state.should_stop = false;
     }
-
-    let local_ip = match get_local_ip() {
-        Some(ip) => ip,
-        None => {
-            if let Ok(mut scan_state) = state.lock() {
-                scan_state.is_scanning = false;
-                scan_state.should_stop = false;
-            }
-            return Err("Could not identify local network adapter".to_string());
-        }
-    };
 
     // Profile-style targets (validated + expanded backend-side) take precedence
     // over the legacy single-/24 subnet parameter.
