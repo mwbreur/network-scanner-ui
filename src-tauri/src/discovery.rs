@@ -94,10 +94,11 @@ fn local_resolver() -> Option<Ipv4Addr> {
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default();
-        if let Some(first) = resolvers_from_ipconfig(&output).first() {
-            if let Ok(ip) = first.parse::<Ipv4Addr>() {
-                return Some(ip);
-            }
+        if let Some(ip) = resolvers_from_ipconfig(&output)
+            .iter()
+            .find_map(|server| server.parse::<Ipv4Addr>().ok())
+        {
+            return Some(ip);
         }
     }
     None
@@ -765,12 +766,12 @@ mod tests {
 
     #[test]
     fn parses_ipv6_and_continuation_dns_servers_from_ipconfig() {
-        let output = "Windows IP Configuration\\n"
+        let output = "Windows IP Configuration\n"
             .to_string()
-            + "      DNS Servers . . . . . . . . . . : 192.168.1.1\\n"
-            + "                                      2001:4860:4860::8888\\n"
-            + "                                      192.168.1.1\\n"
-            + "      Description . . . . . . . . . : Ethernet\\n";
+            + "      DNS Servers . . . . . . . . . . : 192.168.1.1\n"
+            + "                                      2001:4860:4860::8888\n"
+            + "                                      192.168.1.1\n"
+            + "      Description . . . . . . . . . : Ethernet\n";
         assert_eq!(
             resolvers_from_ipconfig(&output),
             vec![
