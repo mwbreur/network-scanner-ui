@@ -272,39 +272,55 @@ export async function discoverIpv6Prefixes(): Promise<DiscoveredIpv6Prefix[]> {
 }
 
 /**
- * Scan one explicit IPv6 prefix. Returns a ScanResult-shaped object with only
+ * Scan one explicit IPv6 prefix (issue #56): passes the profile's timeout and
+ * concurrency to the backend, emits live progress while the sweep runs, and
+ * surfaces backend-reported cancellation so partial results are classified as
+ * cancelled rather than complete. Returns a ScanResult-shaped object with only
  * the v6 hosts populated; IPv4 scans are completely unaffected.
  */
+export interface Ipv6ScanBackendResult {
+  hosts: Record<string, HostInfo>;
+  scanTime: number;
+  totalScanned: number;
+  subnet: string;
+  cancelled: boolean;
+}
+
 export async function scanIpv6Prefix(
   prefix: string,
   onProgress: (p: ScanProgress) => void,
   ports?: number[],
   interfaceName?: string,
-): Promise<ScanResult> {
+  timeoutMs?: number,
+  concurrency?: number,
+): Promise<Ipv6ScanBackendResult & { hosts: Record<string, HostInfo> }> {
   const started = Date.now();
   if (isTauri) {
-    const rows = await tauriInvoke<Array<[string, HostInfo]>>("scan_ipv6_prefix", {
-      prefix,
-      ports: ports ?? null,
-      interfaceName: interfaceName ?? null,
+    // The backend streams scan-progress events during the sweep; forward them
+    // so the UI stays alive instead of going idle mid-scan.
+    const listen = await tauriListen("scan-progress", (event) => {
+      const p = event.payload as ScanProgress;
+      // Only proxy events belonging to this run (same epoch or later).
+      if (p.startTime >= started - 1000) onProgress(p);
     });
-    const hosts: Record<string, HostInfo> = {};
-    for (const [ip, info] of rows) hosts[ip] = info;
-    onProgress({
-      current: Object.keys(hosts).length,
-      total: Object.keys(hosts).length,
-      currentIp: prefix,
-      isScanning: false,
-      startTime: started,
-      endTime: Date.now(),
-    });
-    return {
-      hosts,
-      scanTime: Date.now() - started,
-      totalScanned: Object.keys(hosts).length,
-      subnet: prefix,
-      localIp: "",
-    };
+    try {
+      const rows = await tauriInvoke<Ipv6ScanBackendResult>("scan_ipv6_prefix", {
+        prefix,
+        ports: ports ?? null,
+        interfaceName: interfaceName ?? null,
+        timeoutMs: timeoutMs ?? null,
+        concurrency: concurrency ?? null,
+      });
+      return {
+        hosts: rows.hosts,
+        scanTime: rows.scanTime,
+        totalScanned: rows.totalScanned,
+        subnet: rows.subnet,
+        cancelled: rows.cancelled,
+      };
+    } finally {
+      await listen();
+    }
   }
   // Demo mode: simulate a short sweep over the fake v6 hosts.
   const wanted = (ports && ports.length > 0 ? ports : [22, 80, 443]);
@@ -320,7 +336,8 @@ export async function scanIpv6Prefix(
     onProgress({ current: i, total: DEMO_V6_HOSTS.length, currentIp: ip, isScanning: true, startTime: started, endTime: undefined });
   }
   onProgress({ current: DEMO_V6_HOSTS.length, total: DEMO_V6_HOSTS.length, currentIp: prefix, isScanning: false, startTime: started, endTime: Date.now() });
-  return { hosts, scanTime: Date.now() - started, totalScanned: Object.keys(hosts).length, subnet: prefix, localIp: "" };
+  // Demo mode never cancels mid-sweep (Stop is not wired to it), so report complete.
+  return { hosts, scanTime: Date.now() - started, totalScanned: Object.keys(hosts).length, subnet: prefix, cancelled: false };
 }
 
 // ---- Device fingerprinting (issue #12) ----

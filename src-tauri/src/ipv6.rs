@@ -8,6 +8,7 @@
 // - Link-local addresses keep their %scope (interface) when formatted.
 
 use std::net::{Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Hard cap on hosts enumerated from one prefix (guardrail against /64 sweeps).
@@ -518,18 +519,111 @@ mod tests {
         assert!(!wide_matches(wide.as_ptr(), "Wi-Fi"));
         assert!(!wide_matches(std::ptr::null(), "ethernet 3"));
     }
+
+    #[test]
+    #[test]
+    fn clamp_concurrency_bounds_and_default() {
+        assert_eq!(clamp_concurrency(None), crate::MAX_CONCURRENT_HOSTS);
+        assert_eq!(clamp_concurrency(Some(0)), 1, "zero clamps up to 1");
+        assert_eq!(clamp_concurrency(Some(200)), crate::profiles::MAX_CONCURRENCY, "hard ceiling");
+        assert_eq!(clamp_concurrency(Some(16)), 16);
+    }
+
+    #[tokio::test]
+    async fn scan_prefix_cancelled_before_start_returns_no_hosts() {
+        // Stop already set: refuse immediately and flag cancelled instead of
+        // probing the whole address space. fd7e::/64 stays link-local scope so
+        // no interface binding is required.
+        let outcome = crate::ipv6::scan_prefix(
+            "fd7e:1234:5678::/64",
+            &[22u16],
+            500,
+            None,
+            8,
+            &(|_scanned, _total, _prefix| {}),
+            &(|| true),
+        )
+        .await
+        .expect("pre-cancelled sweep returns Ok");
+        assert!(outcome.cancelled);
+        assert!(outcome.found.is_empty());
+        assert_eq!(outcome.scanned, 0);
+    }
+
+    #[tokio::test]
+    async fn scan_prefix_stop_midflight_flags_cancelled_with_partial_results() {
+        // fd7e::/64 has no reachable hosts on the test box, so probes all fail
+        // fast; the stop predicate flips true on its second poll so shutdown
+        // engages while tasks are still queued — the outcome must be classified
+        // cancelled even when zero hosts responded.
+        let outcome = crate::ipv6::scan_prefix(
+            "fd7e:1234:5678::/64",
+            &[22u16],
+            100,
+            None,
+            2,
+            &(|_scanned, _total, _prefix| {}),
+            &({
+                use std::sync::atomic::{AtomicUsize, Ordering};
+                static CALLS: AtomicUsize = AtomicUsize::new(0);
+                move || CALLS.fetch_add(1, Ordering::Relaxed) >= 1
+            }),
+        )
+        .await
+        .expect("midflight stop returns partial result, not Err");
+        assert!(outcome.cancelled, "interrupted sweep must be classified cancelled");
+        assert!(outcome.total > 0, "enumeration produced candidates");
+        assert!(outcome.scanned <= outcome.total);
+    }
+
+    fn cancelled_result_serializes_with_flag() {
+        let json = serde_json::to_string(&crate::ScanResult {
+            hosts: Default::default(),
+            scan_time: 12,
+            total_scanned: 0,
+            subnet: "fd00::/64".into(),
+            local_ip: String::new(),
+            cancelled: true,
+        })
+        .expect("serialize");
+        assert!(json.contains("\"cancelled\":true"), "flag must serialize: {json}");
+    }
+
 }
 
 /// Scan one IPv6 prefix: enumerate up to the cap, TCP-probe every port with a
 /// short timeout, and attach reverse-DNS hostnames (ip6.arpa PTR names).
 /// Returns discovered hosts keyed by address string. IPv4 scanning is
 /// untouched; this is a separate, explicitly opt-in code path.
+/// Outcome of one prefix sweep — lets the IPC layer report partial results as
+/// cancelled instead of complete when Stop interrupts the run (issue #56).
+#[derive(Clone, Debug)]
+pub struct PrefixScanOutcome {
+    pub found: Vec<(String, crate::HostInfo)>,
+    pub scanned: usize,
+    pub total: usize,
+    pub cancelled: bool,
+}
+
+/// Sweep one prefix with bounded parallel host probes and live progress.
+///
+/// `concurrency` caps in-flight probes (semaphore); PTR enrichment runs only
+/// for responding hosts, also bounded, so it can never spawn unbounded tasks.
+/// Between every stage the supplied stop-poll checks `should_stop`; queued
+/// probes never start after Stop, outstanding ones abort promptly. Every task
+/// captures its own formatted address (link-local `%scope` retained per host),
+/// so concurrency cannot corrupt interface scoping.
 pub async fn scan_prefix(
     prefix: &str,
     ports: &[u16],
     timeout_ms: u64,
     requested_interface: Option<&str>,
-) -> Result<Vec<(String, crate::HostInfo)>, String> {
+    concurrency: usize,
+    on_progress: &(dyn Fn(usize, usize, &str) + Sync),
+    should_stop: &(dyn Fn() -> bool + Sync),
+) -> Result<PrefixScanOutcome, String> {
+    use tokio::sync::Semaphore;
+
     let (network, len) = parse_prefix(prefix)?;
     // Guardrail: an explicit scope is required for broad prefixes. Link-local
     // is allowed at /64 (it is always a full /64); anything wider than a /64
@@ -540,22 +634,104 @@ pub async fn scan_prefix(
         return Err(format!("Unsupported scope '{scope}' for prefix {prefix}"));
     }
     let hosts = enumerate_prefix(network, len);
-    let mut found = Vec::new();
+    let total = hosts.len();
+    if should_stop() {
+        return Ok(PrefixScanOutcome {
+            found: vec![],
+            scanned: 0,
+            total,
+            cancelled: true,
+        });
+    }
     let link_local_interface = if scope == "link-local" {
         Some(interface_for_linklocal(&network, requested_interface).ok_or_else(|| {
-            format!("No matching local interface owns link-local prefix {prefix}; select a discovered interface prefix")
+            format!(
+                "No matching local interface owns link-local prefix {prefix}; select a discovered interface prefix"
+            )
         })?)
     } else {
         None
     };
+    // The resolved name is cloned into each task; concurrent workers therefore
+    // never race on shared mutable state and each keeps its own %scope suffix.
+    let iface_owned = link_local_interface; // moved into each task's closure
+    let ports_owned: Vec<u16> = ports.to_vec(); // owned per-task copy (no lifetime escape)
+    const POLL_MS: u64 = 50;
+    // Defensive clamp: internal callers may pass unvalidated widths.
+    let concurrency = clamp_concurrency(Some(concurrency));
+    let gate = Arc::new(Semaphore::new(concurrency.max(1)));
+    let mut tasks = tokio::task::JoinSet::new();
+
     for addr in hosts {
-        let iface = link_local_interface.as_deref();
-        if let Some(mut info) = probe_host(addr, ports, timeout_ms, iface).await {
-            info.hostname = reverse_lookup(addr).await;
-            found.push((format_with_scope(addr, iface), info));
+        let gate = Arc::clone(&gate);
+        let iface = iface_owned.clone();
+        let ports = ports_owned.clone();
+        tasks.spawn(async move {
+            // The permit bounds concurrent probes AND their enrichment stage.
+            let _permit = gate.acquire().await.expect("semaphore never closed");
+            match probe_then_enrich(addr, &ports, timeout_ms, iface.as_deref()).await {
+                Some((key, mut info)) => {
+                    // PTR enrichment honours the profile timeout, never a fixed 1.5s.
+                    info.hostname = reverse_lookup(addr, timeout_ms).await;
+                    Some((key, info))
+                }
+                None => None,
+            }
+        });
+    }
+
+    let mut found: Vec<(String, crate::HostInfo)> = Vec::new();
+    let mut scanned = 0usize;
+    let mut cancelled = false;
+    // Persistent tick: frequent completions must not reset the cancel poll.
+    let mut stop_tick = tokio::time::interval(Duration::from_millis(POLL_MS));
+    while !tasks.is_empty() {
+        tokio::select! {
+            joined = tasks.join_next() => {
+                if let Some(Ok(Some((key, info)))) = joined {
+                    found.push((key, info));
+                }
+                scanned += 1;
+                on_progress(scanned, total, prefix);
+            }
+            _ = stop_tick.tick() => {
+                if should_stop() {
+                    tasks.shutdown().await;
+                    cancelled = true;
+                    break;
+                }
+            }
         }
     }
-    Ok(found)
+    // Anything that finished before shutdown took effect still counts.
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok(Some((key, info))) = joined {
+            found.push((key, info));
+            scanned += 1;
+            on_progress(scanned, total, prefix);
+        } else {
+            scanned += 1;
+        }
+    }
+    Ok(PrefixScanOutcome {
+        found,
+        scanned,
+        total,
+        cancelled,
+    })
+}
+
+/// Probe one host then resolve its PTR once, returning the formatted address
+/// (link-local scope retained) plus host info. Both stages are individually
+/// timeout-guarded; cancellation happens between stages via the caller loop.
+async fn probe_then_enrich(
+    addr: Ipv6Addr,
+    ports: &[u16],
+    timeout_ms: u64,
+    iface: Option<&str>,
+) -> Option<(String, crate::HostInfo)> {
+    let info = probe_host(addr, ports, timeout_ms, iface).await?;
+    Some((format_with_scope(addr, iface), info))
 }
 
 /// Best-effort interface name for link-local scoping. Uses the platform
@@ -664,8 +840,16 @@ async fn probe_host(
 /// only do forward A/AAAA resolution and never return the PTR record
 /// (issue #29). Falls back to the arpa name itself so the UI always shows
 /// some reverse-DNS evidence for v6 hosts.
-async fn reverse_lookup(addr: Ipv6Addr) -> Option<String> {
+async fn reverse_lookup(addr: Ipv6Addr, timeout_ms: u64) -> Option<String> {
     let name = reverse_dns_name(addr);
-    let ptr = crate::dns::ptr_lookup(&name, std::time::Duration::from_millis(1500)).await;
+    let ptr = crate::dns::ptr_lookup(&name, std::time::Duration::from_millis(timeout_ms)).await;
     Some(ptr.unwrap_or(name))
+}
+
+
+/// Defensive clamp for concurrency widths: callers that bypass command
+/// validation still get a bounded semaphore (1..=profiles::MAX_CONCURRENCY),
+/// defaulting to MAX_CONCURRENT_HOSTS.
+fn clamp_concurrency(value: Option<usize>) -> usize {
+    value.map(|v| v.clamp(1, crate::profiles::MAX_CONCURRENCY)).unwrap_or(crate::MAX_CONCURRENT_HOSTS)
 }

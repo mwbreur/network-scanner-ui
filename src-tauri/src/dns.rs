@@ -32,12 +32,12 @@ pub fn resolvconf_servers() -> Vec<String> {
     };
     let mut servers = Vec::new();
     for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("nameserver") {
-            if let Some(endpoint) = resolver_endpoint(rest.trim()) {
-                servers.push(endpoint);
-                if servers.len() == 2 {
-                    break;
-                }
+        if let Some(rest) = line.strip_prefix("nameserver")
+            && let Some(endpoint) = resolver_endpoint(rest.trim())
+        {
+            servers.push(endpoint);
+            if servers.len() == 2 {
+                break;
             }
         }
     }
@@ -111,10 +111,10 @@ pub(crate) fn resolvers_from_scutil(output: &str) -> Vec<String> {
         // Split at the FIRST colon: the separator precedes any IPv6 address.
         if let Some((_, after)) = trimmed.split_once(':') {
             let value = after.trim();
-            if let Some(entry) = resolver_endpoint(value) {
-                if !servers.contains(&entry) {
-                    servers.push(entry);
-                }
+            if let Some(entry) = resolver_endpoint(value)
+                && !servers.contains(&entry)
+            {
+                servers.push(entry);
             }
         }
     }
