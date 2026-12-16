@@ -82,6 +82,24 @@ The diagram represents inferred inventory relationships and subnet grouping. It 
 
 Cancelled or failed scans are distinguished from complete snapshots so an interrupted scan is not mistaken for proof that every missing device went offline.
 
+### Headless scans (cron / Docker)
+
+The companion CLI runs ONE scan and exits — JSON report on stdout, exit 0/1, so cron or systemd timers own the scheduling:
+
+```bash
+network-scanner-ui --scan --subnet 192.168.1.0/24 --ports 22,80,443
+```
+
+Every release also publishes a container image to GitHub Container Registry for scheduled headless scans on the network you want to survey:
+
+```bash
+docker run --rm --network=host --cap-add=NET_RAW \
+  ghcr.io/mwbreur/network-scanner-ui:v0.1.0 \
+  --scan --subnet 192.168.1.0/24
+```
+
+Scanning uses the host network stack (ARP tables, local interfaces, resolver), so run with `--network=host` and the `NET_RAW` capability on the box you want surveyed. The GUI itself is not containerized; installers cover the desktop app.
+
 ### Monitoring alerts
 
 The alert timeline can report new devices, devices missing for a configurable number of consecutive scans, changes to observed services, and TLS certificates approaching expiry. Alerts can be acknowledged or cleared. Configurable cooldowns reduce repeated notifications, and desktop notifications are optional subject to operating-system permission.
