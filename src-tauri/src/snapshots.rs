@@ -111,26 +111,43 @@ pub struct DeviceTimeline {
     pub appearances: usize,
 }
 
-/// Compute appearance timelines from snapshot history. Snapshots must be in
-/// chronological order (oldest first). Partial (cancelled) snapshots count
-/// towards last_seen but not towards "first seen" claims about removals.
-pub fn device_timelines(snapshots: &[Snapshot]) -> Vec<DeviceTimeline> {
-    let mut map: HashMap<String, DeviceTimeline> = HashMap::new();
-    for snap in snapshots {
-        for ip in snap.hosts.keys() {
-            let entry = map.entry(ip.clone()).or_insert(DeviceTimeline {
+/// Incrementally aggregates device appearances without retaining full
+/// snapshots. Timestamps are min/max so callers may process files in any order.
+#[derive(Default)]
+pub struct DeviceTimelineAccumulator {
+    map: HashMap<String, DeviceTimeline>,
+}
+
+impl DeviceTimelineAccumulator {
+    pub fn observe(&mut self, snapshot: &Snapshot) {
+        for ip in snapshot.hosts.keys() {
+            let entry = self.map.entry(ip.clone()).or_insert(DeviceTimeline {
                 ip: ip.clone(),
-                first_seen: snap.timestamp,
-                last_seen: snap.timestamp,
+                first_seen: snapshot.timestamp,
+                last_seen: snapshot.timestamp,
                 appearances: 0,
             });
-            entry.last_seen = snap.timestamp;
+            entry.first_seen = entry.first_seen.min(snapshot.timestamp);
+            entry.last_seen = entry.last_seen.max(snapshot.timestamp);
             entry.appearances += 1;
         }
     }
-    let mut out: Vec<DeviceTimeline> = map.into_values().collect();
-    out.sort_by(|a, b| a.ip.cmp(&b.ip));
-    out
+
+    pub fn finish(self) -> Vec<DeviceTimeline> {
+        let mut out: Vec<DeviceTimeline> = self.map.into_values().collect();
+        out.sort_by(|a, b| a.ip.cmp(&b.ip));
+        out
+    }
+}
+
+/// Compute appearance timelines from snapshot history. Cancelled snapshots
+/// count as observations; callers need not keep all full snapshots in RAM.
+pub fn device_timelines(snapshots: &[Snapshot]) -> Vec<DeviceTimeline> {
+    let mut accumulator = DeviceTimelineAccumulator::default();
+    for snapshot in snapshots {
+        accumulator.observe(snapshot);
+    }
+    accumulator.finish()
 }
 
 #[cfg(test)]
@@ -253,6 +270,22 @@ mod tests {
         let ninety_nine = timelines.iter().find(|t| t.ip == "192.168.1.99").unwrap();
         assert_eq!((ninety_nine.first_seen, ninety_nine.last_seen), (300, 300));
         assert_eq!(timelines.len(), 3, "sorted by ip");
+    }
+
+    #[test]
+    fn timeline_accumulator_handles_out_of_order_snapshots() {
+        let old = snapshot("old", 100, &["192.168.1.10"]);
+        let new = snapshot("new", 300, &["192.168.1.10"]);
+        let mid = snapshot("mid", 200, &["192.168.1.10"]);
+        let mut accumulator = DeviceTimelineAccumulator::default();
+        accumulator.observe(&new);
+        accumulator.observe(&old);
+        accumulator.observe(&mid);
+        let timelines = accumulator.finish();
+        assert_eq!(
+            (timelines[0].first_seen, timelines[0].last_seen, timelines[0].appearances),
+            (100, 300, 3)
+        );
     }
 
     #[test]
