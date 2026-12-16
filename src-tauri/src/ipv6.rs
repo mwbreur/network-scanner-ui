@@ -521,7 +521,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn clamp_concurrency_bounds_and_default() {
         assert_eq!(clamp_concurrency(None), crate::MAX_CONCURRENT_HOSTS);
         assert_eq!(clamp_concurrency(Some(0)), 1, "zero clamps up to 1");
