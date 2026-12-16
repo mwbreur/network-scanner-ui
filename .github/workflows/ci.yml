@@ -27,7 +27,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [windows-latest, macos-latest]
+        # macOS compile lives in its own workflow (ci-macos.yml) so macOS
+        # runner availability never blocks the main CI queue.
+        os: [windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

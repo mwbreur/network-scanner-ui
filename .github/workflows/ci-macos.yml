@@ -1,0 +1,26 @@
+name: CI (macOS compile)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Separate from ci.yml so macOS runner availability never holds the main
+# build queue back: this workflow is advisory for macOS and can be
+# cancelled/retried without blocking Windows/Linux signals.
+jobs:
+  rust-macos-check:
+    name: Rust compile check (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      # Compile-check only: proves the platform-gated IPv6 discovery code
+      # (getifaddrs on macOS) builds.
+      - name: Cargo check
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml
