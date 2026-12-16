@@ -132,10 +132,44 @@ export interface Schedule {
 
 const SCHEDULE_KEY = "nsr-schedules";
 
+/**
+ * Coerce any stored weekday value into a valid day index 0..6 (issue #78).
+ * Non-numeric / non-finite values fall back to Sunday; out-of-range integers
+ * wrap into range so `computeNextRun` can never chase an unreachable weekday.
+ */
+function sanitizeWeekday(value: unknown): number {
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return ((Math.trunc(n) % 7) + 7) % 7;
+}
+
+/** Keep only well-formed schedule entries from untrusted storage (issue #78). */
+function sanitizeSchedule(raw: unknown): Schedule | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const s = raw as Record<string, unknown>;
+  if (typeof s.id !== "string" || typeof s.name !== "string") return null;
+  if (s.frequency !== "daily" && s.frequency !== "weekly") return null;
+  if (typeof s.time !== "string" || !/^\d{1,2}:\d{2}$/.test(s.time)) return null;
+  return {
+    id: s.id,
+    name: s.name,
+    frequency: s.frequency,
+    time: s.time,
+    weekday: s.weekday === undefined ? undefined : sanitizeWeekday(s.weekday),
+    paused: s.paused === true,
+  };
+}
+
 export function loadSchedules(): Schedule[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(SCHEDULE_KEY) ?? "[]");
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    const out: Schedule[] = [];
+    for (const raw of parsed) {
+      const s = sanitizeSchedule(raw);
+      if (s) out.push(s);
+    }
+    return out;
   } catch {
     return [];
   }
@@ -162,8 +196,14 @@ export function computeNextRun(schedule: Schedule, afterMs: number): number | nu
     candidate.setDate(candidate.getDate() + (schedule.frequency === "daily" ? 1 : 7));
   }
   if (schedule.frequency === "weekly") {
-    const target = schedule.weekday ?? 0;
-    while (candidate.getDay() !== target) candidate.setDate(candidate.getDate() + 1);
+    // Issue #78: an out-of-range weekday made the old `while` loop run forever
+    // and hang the UI thread. Sanitize the target and bound the walk: with a
+    // valid 0..6 target it terminates within 6 steps; the cap is a hard stop
+    // even for corrupted schedules that reach this function directly.
+    const target = sanitizeWeekday(schedule.weekday ?? 0);
+    for (let i = 0; i < 7 && candidate.getDay() !== target; i++) {
+      candidate.setDate(candidate.getDate() + 1);
+    }
   }
   return candidate.getTime();
 }
