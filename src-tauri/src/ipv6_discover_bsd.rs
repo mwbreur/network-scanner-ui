@@ -50,6 +50,7 @@ unsafe extern "C" {
     fn freeifaddrs(ifa: *mut IfAddrs);
     // Prefixed name: the safe wrapper below is called `if_nametoindex` too,
     // and both would land in the same value namespace otherwise.
+    #[link_name = "if_nametoindex"]
     fn bsd_if_nametoindex(iface: *const std::os::raw::c_char) -> u32;
 }
 
