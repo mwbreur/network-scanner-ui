@@ -61,8 +61,12 @@ export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitor
       setSsdpEnabled(initialSsdp);
       setError(null);
     }
-  }, [open, initialPorts, initialSubnet, initialMonitorInterval, initialIpv6Prefixes, initialMdns, initialSsdp]);
-
+    // Issue #77: sync ONLY on the closed→open transition. The initial* props
+    // are deliberately NOT dependencies: parents commonly rebuild these
+    // arrays/objects on every render, which used to re-run this effect and
+    // silently discard the user's in-dialog edits mid-session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -192,24 +196,15 @@ export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitor
               />
             </div>
           </div>
-        </div>
-
-        <div className="mt-6 flex items-center justify-between">
-          <Button
-            variant="ghost"
-            onClick={() => { setPortsText(DEFAULT_PORTS.join(", ")); setSubnetText(""); setMonitorInterval(0); setIpv6Prefixes([]); setMdnsEnabled(false); setSsdpEnabled(false); setError(null); }}
-          >
-            Reset defaults
-          </Button>
-          <div className="flex gap-2">
-            <Button variant="outline" onClick={onClose}>Cancel</Button>
-            <Button onClick={handleSave}>Save</Button>
-
+          {/* OS-native scheduled scans (issue #70/#74): this panel used to be
+              misnested INSIDE the Cancel/Save button row (#77) — it belongs
+              in the field stack, as a sibling of the other panels. */}
           <div className="rounded-md border border-border p-3">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <label htmlFor="scheduler-toggle" className="text-sm font-medium">OS scheduled scans</label>
-                <p className="mt-0.5 text-xs text-muted-foreground">                  {schedulerStatus === null
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {schedulerStatus === null
                     ? "Checking scheduler…"
                     : schedulerStatus.registered
                       ? `Registered — ${schedulerStatus.platformNote}`
@@ -226,7 +221,18 @@ export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitor
               />
             </div>
           </div>
+        </div>
 
+        <div className="mt-6 flex items-center justify-between">
+          <Button
+            variant="ghost"
+            onClick={() => { setPortsText(DEFAULT_PORTS.join(", ")); setSubnetText(""); setMonitorInterval(0); setIpv6Prefixes([]); setMdnsEnabled(false); setSsdpEnabled(false); setError(null); }}
+          >
+            Reset defaults
+          </Button>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={onClose}>Cancel</Button>
+            <Button onClick={handleSave}>Save</Button>
           </div>
         </div>
       </div>
