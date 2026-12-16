@@ -120,6 +120,9 @@ function App() {
   const alerts = useAlerts();
   // Summary of the last completed scan, shown as a transient toast.
   const [scanSummary, setScanSummary] = useState<{ added: number; modified: number; unchanged: number; removed: number } | null>(null);
+  // True when the most recent scan ended via Stop/cancel (#79d): rendering
+  // must not report unprobed hosts as removed for a scan without coverage.
+  const [scanWasCancelled, setScanWasCancelled] = useState(false);
   // Notice when a scheduled scan was skipped because its window expired while
   // another scan was still running (issue #40) — deferred runs stay visible.
   const [scheduleNotice, setScheduleNotice] = useState<string | null>(null);
@@ -136,9 +139,16 @@ function App() {
   // Hosts currently displayed (from the last completed scan) — used as the diff baseline for the next scan.
   const previousHostsRef = useRef<Record<string, HostInfo>>({});
   // Set when the user presses Stop; consumed by the completion handler to
-  // classify the partial result as a cancelled scan (issue #15).
+  // classify the partial result as a cancelled scan (issue #15). Reset at
+  // every launch so a rejected stop cannot leak into the next scan (#79b).
   const cancelledScanRef = useRef(false);
-  // Hosts from the scan BEFORE the current one — what render classifies against.
+  // Monotonic scan generation (#79a/#79c): every launch claims a number;
+  // completion/error handlers whose generation went stale (stopped or
+  // superseded) return without touching UI state or persistence.
+  const scanGenRef = useRef(0);
+  // Live scan-status mirror so re-entrancy guards never read stale closures.
+  const scanStatusRef = useRef(state.scanStatus);
+  scanStatusRef.current = state.scanStatus;
   // Kept separate from previousHostsRef so classification survives the success handler.
   const baselineRef = useRef<Record<string, HostInfo>>({});
 
@@ -199,6 +209,14 @@ function App() {
   }, []);
 
   const startScan = useCallback(async () => {
+    // Issue #79(c): re-entrancy guard — double-clicks, monitor timers and
+    // scheduled runners must never overlap two scans corrupting each other.
+    if (scanStatusRef.current === 'scanning') return;
+    const generation = ++scanGenRef.current;
+    // Issue #79(b): a fresh launch clears any leaked cancellation flag so a
+    // previously rejected Stop cannot misclassify this scan as cancelled.
+    cancelledScanRef.current = false;
+    setScanWasCancelled(false);
     setState(prev => ({
       ...prev,
       scanStatus: 'scanning',
@@ -226,6 +244,10 @@ function App() {
         },
         scanOptionsRef.current
       );
+
+      // Issue #79(a): if this scan was stopped or superseded while running,
+      // its late completion must not overwrite live state or persistence.
+      if (generation !== scanGenRef.current) return;
 
       // IPv6 (issue #14): sweep each explicitly selected v6 prefix and merge the
       // hosts into the same result. Failures are per-prefix and non-fatal.
@@ -268,6 +290,7 @@ function App() {
       } else {
         setDiscoverySources({});
       }
+      if (generation !== scanGenRef.current) return; // stopped mid-sweep — drop the partial result
       const cancelled = cancelledScanRef.current;
       cancelledScanRef.current = false;
       const baseline = previousHostsRef.current;
@@ -294,9 +317,12 @@ function App() {
       // Cancelled scans only produce new-device alerts and never touch misses.
       alerts.evaluate(baseline, result.hosts, cancelled);
 
+      setScanWasCancelled(cancelled);
       setState(prev => ({
         ...prev,
-        scanStatus: 'completed',
+        // Issue #79(a): a cancelled/stopped scan settles as idle — it never
+        // masquerades as a completed inventory over the user's Stop.
+        scanStatus: cancelled ? 'idle' : 'completed',
         scanResult: result,
         scanProgress: prev.scanProgress ? {
           ...prev.scanProgress,
@@ -306,6 +332,7 @@ function App() {
         } : null,
       }));
     } catch (error) {
+      if (generation !== scanGenRef.current) return; // stale failure — ignore
       setState(prev => ({
         ...prev,
         scanStatus: 'error',
@@ -355,9 +382,6 @@ function App() {
 
   // Auto-scan on an interval when monitoring is enabled. The timer re-arms after
   // every scan completes (scanStatus change), so scans are spaced by the interval.
-  const scanStatusRef = useRef(state.scanStatus);
-  scanStatusRef.current = state.scanStatus;
-
   useEffect(() => {
     if (!monitorInterval || monitorInterval <= 0) return;
     const id = setTimeout(() => {
@@ -370,11 +394,13 @@ function App() {
   useScheduleRunner(state.scanStatus === 'scanning', startScan, { onSkipped: handleScheduleSkipped });
 
   const stopScan = useCallback(async () => {
+    // The backend returns the partial host map when stopped; flag it so the
+    // completion handler records the scan as "cancelled" instead of letting
+    // it masquerade as a complete inventory. Flagged BEFORE the call because
+    // the scan promise may settle first; cleared again if the stop itself
+    // fails, so the flag cannot leak into the next scan (#79b).
+    cancelledScanRef.current = true;
     try {
-      // The backend returns the partial host map when stopped; flag it so the
-      // completion handler records the scan as "cancelled" instead of letting
-      // it masquerade as a complete inventory.
-      cancelledScanRef.current = true;
       await runStopScan();
       setState(prev => ({
         ...prev,
@@ -386,6 +412,7 @@ function App() {
         } : null,
       }));
     } catch (error) {
+      cancelledScanRef.current = false;
       console.error('Failed to stop scan:', error);
     }
   }, []);
@@ -421,7 +448,13 @@ function App() {
 
     const current = Object.entries(scanResult.hosts).map(([ip, info]) => classify(ip, info));
 
-    const removed: HostState[] = Object.keys(previous)
+    // Issue #79(d): a cancelled scan probed only part of the subnet — hosts
+    // missing from its partial result were never evaluated, so calling them
+    // "removed" is the mass false-positive the comments claim to prevent.
+    // Only a scan that actually completed may mark removals.
+    const removed: HostState[] = scanWasCancelled
+      ? []
+      : Object.keys(previous)
       .filter(ip => !(ip in scanResult.hosts))
       .map(ip => ({
         ip,
