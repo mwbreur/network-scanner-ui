@@ -151,6 +151,17 @@ struct ScanState {
     should_stop: bool,
 }
 
+/// Issue #73: the shared busy gate. Both scan starters (IPv4 `start_scan` and
+/// IPv6 `scan_ipv6_prefix`) refuse when either scan phase is active, so an IPv4
+/// scan can never start mid-IPv6 sweep (or vice versa) and the two can never
+/// corrupt each other's `should_stop` flag.
+fn refuse_if_busy(scan_state: &mut ScanState) -> Result<(), String> {
+    if scan_state.is_scanning || scan_state.ipv6_scanning {
+        return Err("Scan already in progress".to_string());
+    }
+    Ok(())
+}
+
 type ScanStateMutex = Arc<Mutex<ScanState>>;
 
 /// Identify the local IPv4 adapter address for this machine (issue #42).
@@ -409,10 +420,10 @@ async fn start_scan(
 
     {
         let mut scan_state = state.lock().map_err(|e| e.to_string())?;
-
-        if scan_state.is_scanning {
-            return Err("Scan already in progress".to_string());
-        }
+        // Issue #73: symmetric busy gate — an IPv4 scan must also refuse while
+        // an IPv6 sweep is active, otherwise both scans corrupt the shared
+        // should_stop flag.
+        refuse_if_busy(&mut scan_state)?;
 
         scan_state.is_scanning = true;
         scan_state.should_stop = false;
@@ -925,13 +936,10 @@ async fn scan_ipv6_prefix(
         .as_millis() as u64;
 
     // Mark the IPv6 phase active so Stop pressed during it is observable; a
-    // concurrent IPv4 scan still counts as busy (is_scanning) — only the flag
-    // below guards double-IPv6 runs.
+    // concurrent IPv4 scan is rejected by the same shared busy gate (issue #73).
     {
         let mut scan_state = state.lock().map_err(|e| e.to_string())?;
-        if scan_state.is_scanning || scan_state.ipv6_scanning {
-            return Err("Scan already in progress".to_string());
-        }
+        refuse_if_busy(&mut scan_state)?;
         scan_state.ipv6_scanning = true;
         scan_state.should_stop = false;
     } // guard dropped before any await: the command future stays Send
@@ -1684,5 +1692,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let state = read_state_with_migration(&primary, &legacy).unwrap();
         assert!(state.is_empty());
+    }
+
+    #[test]
+    fn busy_gate_refuses_when_either_scan_phase_is_active() {
+        // Regression test for issue #73: IPv4 start_scan used to check only
+        // is_scanning, so it could start mid-IPv6 sweep and both scans
+        // corrupted the shared should_stop flag.
+        // Idle state: a new scan is allowed.
+        let mut idle = ScanState::default();
+        assert!(refuse_if_busy(&mut idle).is_ok());
+
+        // IPv6 sweep active: an IPv4 start must refuse (was the bug).
+        let mut ipv6_active = ScanState {
+            is_scanning: false,
+            ipv6_scanning: true,
+            should_stop: false,
+        };
+        assert!(refuse_if_busy(&mut ipv6_active).is_err());
+        assert!(
+            ipv6_active.ipv6_scanning && !ipv6_active.is_scanning,
+            "refusal must not mutate scan state"
+        );
+
+        // IPv4 active: an IPv6 start must refuse too (symmetric gate).
+        let mut ipv4_active = ScanState {
+            is_scanning: true,
+            ipv6_scanning: false,
+            should_stop: false,
+        };
+        assert!(refuse_if_busy(&mut ipv4_active).is_err());
+        assert!(ipv4_active.is_scanning);
+
+        // Both phases somehow active: still refuses.
+        let mut both = ScanState {
+            is_scanning: true,
+            ipv6_scanning: true,
+            should_stop: true,
+        };
+        assert!(refuse_if_busy(&mut both).is_err());
     }
 }
