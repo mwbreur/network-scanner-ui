@@ -62,6 +62,12 @@ test("normalizeMac rejects malformed, all-zero and broadcast addresses", () => {
   assert.equal(normalizeMac("ff:ff:ff:ff:ff:ff"), null);
 });
 
+test("normalizeMac rejects multicast/group addresses", () => {
+  assert.equal(normalizeMac("01:00:5e:00:00:01"), null, "IPv4 multicast MAC");
+  assert.equal(normalizeMac("33:33:00:00:00:01"), null, "IPv6 multicast MAC");
+  assert.equal(normalizeMac("00:1b:44:11:3a:b5"), "00:1b:44:11:3a:b5", "unicast remains valid");
+});
+
 test("isRandomizedMac flags the IEEE locally-administered bit", () => {
   // Globally administered: bit 0x02 of the first octet cleared.
   assert.equal(isRandomizedMac("00:1b:44:11:3a:b5"), false);
