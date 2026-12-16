@@ -8,6 +8,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+mod companion;
 mod discovery;
 mod dns;
 mod fingerprint;
@@ -159,7 +160,7 @@ type ScanStateMutex = Arc<Mutex<ScanState>>;
 ///    from an explicitly supplied target CIDR (never a public destination).
 /// 3. Last resort: the historical connect-to-8.8.8.8 trick, kept only for
 ///    machines whose stacks defeat both enumerations above.
-fn get_local_ip(target_probe: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+pub(crate) fn get_local_ip(target_probe: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
     if let Some(picked) = crate::ipv4_discover::pick_scannable(crate::ipv4_discover::enumerate()) {
         return Some(picked.addr);
     }
@@ -177,7 +178,7 @@ fn get_local_ip(target_probe: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
 }
 
 /// Validate a user-supplied port list; None falls back to the defaults.
-fn validate_ports(ports: Option<Vec<u16>>) -> Result<Vec<u16>, String> {
+pub(crate) fn validate_ports(ports: Option<Vec<u16>>) -> Result<Vec<u16>, String> {
     let Some(list) = ports else {
         return Ok(PORTS_TO_SCAN.to_vec());
     };
@@ -198,7 +199,7 @@ fn validate_ports(ports: Option<Vec<u16>>) -> Result<Vec<u16>, String> {
 }
 
 /// Validate scan controls supplied by a profile or the frontend.
-fn validate_scan_limits(
+pub(crate) fn validate_scan_limits(
     timeout_ms: Option<u64>,
     concurrency: Option<usize>,
 ) -> Result<(u64, usize), String> {
@@ -218,7 +219,7 @@ fn validate_scan_limits(
 
 /// Parse a subnet base like "192.168.1", "192.168.1.0" or "192.168.1.0/24" into its
 /// first three octets. None falls back to the local adapter's /24.
-fn parse_subnet_prefix(subnet: Option<&str>, local: Ipv4Addr) -> Result<[u8; 3], String> {
+pub(crate) fn parse_subnet_prefix(subnet: Option<&str>, local: Ipv4Addr) -> Result<[u8; 3], String> {
     let o = local.octets();
     let Some(raw) = subnet.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok([o[0], o[1], o[2]]);
@@ -273,7 +274,7 @@ fn parse_banner_details(port: u16, raw_str: &str) -> String {
     }
 }
 
-async fn scan_host(ip: Ipv4Addr, ports: &[u16], timeout_ms: u64) -> Option<(String, HostInfo)> {
+pub(crate) async fn scan_host(ip: Ipv4Addr, ports: &[u16], timeout_ms: u64) -> Option<(String, HostInfo)> {
     let mut open_ports = vec![];
     let mut services = HashMap::new();
     let mut min_latency_ms: Option<u64> = None;
@@ -1020,6 +1021,21 @@ fn wake_on_lan(mac: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Companion mode (issue #47): when launched as `network-scanner --scan …`
+    // an OS-native scheduler owns the timing; run ONE headless scan and exit.
+    if let Some(args) = crate::companion::companion_args(std::env::args().skip(1)) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime for companion scan");
+        match runtime.block_on(crate::companion::run_companion_entry(args)) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("scan failed: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_shell::init())
