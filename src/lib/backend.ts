@@ -433,3 +433,58 @@ export async function stopScan(): Promise<void> {
   }
   stopRequested = true;
 }
+
+// ---- OS scheduled scans (issue #70) ----
+
+export interface SchedulerConfig {
+  /** Local "HH:MM" at which the companion scan fires daily. */
+  time: string;
+  subnet?: string | null;
+  ports?: number[] | null;
+  timeoutMs?: number | null;
+  concurrency?: number | null;
+}
+
+export interface OsSchedulerStatus {
+  registered: boolean;
+  nextRunUnix: number | null;
+  lastResultUnix: number | null;
+  lastHostCount: number | null;
+  platformNote: string;
+}
+
+/** Status probe for the toggle UI — reads local state files only, no spawning. */
+export async function schedulerStatus(): Promise<OsSchedulerStatus> {
+  if (!isTauri) {
+    return {
+      registered: false,
+      nextRunUnix: null,
+      lastResultUnix: null,
+      lastHostCount: null,
+      platformNote: "Desktop app required — scheduled scans need launchd/Task Scheduler/systemd.",
+    };
+  }
+  return tauriInvoke<OsSchedulerStatus>("scheduler_status");
+}
+
+/** Register (or refresh) the OS-native schedule. Idempotent: re-enabling the
+ * same config keeps the existing entry untouched. Failure rolls back so the
+ * status never lies about a registration that did not happen. */
+export async function enableScheduler(config: SchedulerConfig): Promise<OsSchedulerStatus> {
+  if (!isTauri) throw new Error("Scheduled scans need the desktop app");
+  // Backend field names are snake_case inside the JSON config.
+  const payload = {
+    time: config.time,
+    subnet: config.subnet ?? null,
+    ports: config.ports ?? null,
+    timeout_ms: config.timeoutMs ?? null,
+    concurrency: config.concurrency ?? null,
+  };
+  return tauriInvoke<OsSchedulerStatus>("enable_scheduler", { configJson: JSON.stringify(payload) });
+}
+
+/** Unregister from the platform and drop local registration state. */
+export async function disableScheduler(): Promise<OsSchedulerStatus> {
+  if (!isTauri) throw new Error("Scheduled scans need the desktop app");
+  return tauriInvoke<OsSchedulerStatus>("disable_scheduler");
+}

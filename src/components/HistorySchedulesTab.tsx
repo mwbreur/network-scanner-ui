@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { computeNextRun, type Schedule } from "@/lib/snapshot-api";
+import { loadScheduleLastRuns } from "@/hooks/useScheduleRunner";
 
 function formatWhen(ts: number): string {
   return new Date(ts).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
@@ -78,12 +79,14 @@ export function ScheduleTab({ schedules, onChange }: { schedules: Schedule[]; on
         <ul className="space-y-1.5">
           {schedules.map((s) => {
             const next = computeNextRun(s, Date.now());
+            const lastRuns = loadScheduleLastRuns();
             return (
               <li key={s.id} className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2">
                 <div className="min-w-0 text-xs">
                   <div className="font-medium">{s.name} <span className="text-muted-foreground">· {s.frequency} at {s.time}{s.weekday !== undefined ? ` (${WEEKDAYS[s.weekday]})` : ""}</span></div>
                   <div className="text-muted-foreground">
                     {s.paused ? "Paused" : next ? `Next run ${formatWhen(next)}` : "—"}
+                    {lastRuns[s.id] !== undefined ? ` · Last run ${formatWhen(lastRuns[s.id])}` : ""}
                   </div>
                 </div>
                 <div className="flex shrink-0 gap-1">

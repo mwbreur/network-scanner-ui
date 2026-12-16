@@ -114,6 +114,21 @@ pub async fn run_companion_entry(args: CompanionArgs) -> Result<i32, String> {
     let started_at = unix_now();
     let started = std::time::Instant::now();
 
+    // Issue #70 dedup: OS schedulers may relaunch the companion right after a
+    // wake or app restart. When NSR_WAKE_SLOT_MS/NSR_LAST_RUN_MS are provided,
+    // skip a run whose slot already completed — no catch-up bursts. Absent vars
+    // (manual invocation, tests) disable the guard.
+    if let (Some(slot), Some(last)) = (
+        std::env::var("NSR_WAKE_SLOT_MS").ok().and_then(|v| v.parse::<i64>().ok()),
+        std::env::var("NSR_LAST_RUN_MS").ok().and_then(|v| v.parse::<i64>().ok()),
+    ) {
+        let now = unix_now() * 1000;
+        if !crate::scheduler::should_run_wake(Some(last), slot, now, 60_000) {
+            println!("{{\"skipped\":true,\"reason\":\"slot already ran\"}}");
+            return Ok(0);
+        }
+    }
+
     // Same validation the GUI enforces: bad CLI values fail with the same
     // messages the UI shows, so scheduler configs stay consistent.
     let ports = crate::validate_ports(args.ports)?;
@@ -148,10 +163,8 @@ pub async fn run_companion_entry(args: CompanionArgs) -> Result<i32, String> {
 
     let mut found: Vec<(String, HostInfo)> = Vec::new();
     while !tasks.is_empty() {
-        if let Some(result) = tasks.join_next().await {
-            if let Ok(Some(pair)) = result {
-                found.push(pair);
-            }
+        if let Some(Ok(Some(pair))) = tasks.join_next().await {
+            found.push(pair);
         }
     }
     found.sort_by(|a, b| a.0.cmp(&b.0));
