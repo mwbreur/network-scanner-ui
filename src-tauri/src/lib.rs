@@ -1285,8 +1285,8 @@ async fn register_with_platform(inv: &scheduler::CompanionInvocation, hh: u8, mm
     let plist_path = agents.join(format!("{}.plist", scheduler::LAUNCHD_LABEL));
     std::fs::write(&plist_path, scheduler::launchd_plist(inv, hh, mm)).map_err(|e| e.to_string())?;
     let uid = unsafe { libc_getuid() };
-    spawn_ok(&scheduler::launchctl_bootout_cmd(uid))?; // best-effort unload of previous
-    let _ = spawn_ok(&scheduler::launchctl_bootstrap_cmd(uid, &plist_path))?;
+    let _ = spawn_ok(&scheduler::launchctl_bootout_cmd(uid)).await; // best-effort unload of previous
+    let _ = spawn_ok(&scheduler::launchctl_bootstrap_cmd(uid, &plist_path)).await;
     Ok(())
 }
 
