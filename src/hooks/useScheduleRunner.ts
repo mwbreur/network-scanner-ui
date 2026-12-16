@@ -9,6 +9,33 @@
 import { useEffect, useRef } from "react";
 import { loadSchedules, planScheduleTick, type ScheduleRunLedger } from "@/lib/snapshot-api";
 
+const RUN_LOG_KEY = "nsr-schedule-last-runs";
+
+/** scheduleId -> epoch ms of its most recent scheduled run start (issue #70). */
+export function loadScheduleLastRuns(): Record<string, number> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(RUN_LOG_KEY) ?? "{}");
+    return parsed && typeof parsed === "object" ? parsed as Record<string, number> : {};
+  } catch {
+    return {};
+  }
+}
+
+function recordScheduleRun(scheduleId: string): void {
+  try {
+    const log = loadScheduleLastRuns();
+    log[scheduleId] = Date.now();
+    // Keep the log bounded: at most 64 entries per id-map (drop oldest).
+    const ids = Object.keys(log);
+    if (ids.length > 64) {
+      for (const id of ids.slice(0, ids.length - 64)) delete log[id];
+    }
+    localStorage.setItem(RUN_LOG_KEY, JSON.stringify(log));
+  } catch {
+    // Storage full/unavailable — the display degrades to "—", scanning still works.
+  }
+}
+
 export interface ScheduleRunnerOptions {
   /** Called with the names of schedules whose window expired while queued. */
   onSkipped?: (names: string[]) => void;
@@ -37,7 +64,10 @@ export function useScheduleRunner(
           .map((id) => schedules.find((s) => s.id === id)?.name ?? id);
         onSkippedRef.current?.(names);
       }
-      if (plan.start) void startScanRef.current();
+      if (plan.start) {
+        recordScheduleRun(plan.start);
+        void startScanRef.current();
+      }
     };
     tick();
     const id = setInterval(tick, 15_000);

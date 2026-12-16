@@ -9,6 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 mod companion;
+mod scheduler;
 mod discovery;
 mod dns;
 mod fingerprint;
@@ -1056,7 +1057,10 @@ pub fn run() {
             snapshot_device_timelines,
             discover_ipv6_prefixes,
             scan_ipv6_prefix,
-            fingerprint_host_cmd
+            fingerprint_host_cmd,
+            scheduler_status,
+            enable_scheduler,
+            disable_scheduler
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -1111,6 +1115,279 @@ async fn bounded_enrich<T, R: Send + 'static>(
     }
     results
 }
+
+
+// ---- background scheduling commands (issue #70, remainder of #47) ----
+
+const SCHEDULER_FILE: &str = "scheduler.json";
+const BG_RESULT_FILE: &str = "bg_last_result.json";
+
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+struct SchedulerStatus {
+    /// True when the OS scheduler holds a registered task/unit/agent.
+    registered: bool,
+    next_run_unix: Option<u64>,
+    last_result_unix: Option<u64>,
+    last_host_count: Option<usize>,
+    platform_note: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+struct BgLastResult {
+    ran_at_unix: u64,
+    host_count: usize,
+    subnet: String,
+}
+
+fn scheduler_file(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default())
+        .join(SCHEDULER_FILE)
+}
+
+fn bg_result_file(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default())
+        .join(BG_RESULT_FILE)
+}
+
+/// Pure next-slot math: first local HH:MM strictly after `now_ms`. The offset
+/// is supplied by the caller so the function stays deterministic and testable.
+fn next_daily_slot(hh: u8, mm: u8, now_ms: i64, offset_ms: i64) -> u64 {
+    let day_len: i64 = 86_400_000;
+    // Local midnight of today, then the slot within that day.
+    let shifted = now_ms + offset_ms;
+    let day_start = shifted.div_euclid(day_len) * day_len;
+    let slot = day_start + hh as i64 * 3_600_000 + mm as i64 * 60_000;
+    if slot > shifted {
+        return (slot - offset_ms) as u64;
+    }
+    (slot + day_len - offset_ms) as u64
+}
+
+/// Local offset is not derivable from std alone without a time crate, so the
+/// next-run estimate uses UTC midnight anchoring. Display-only: the OS owns
+/// the actual cadence, so a few hours of drift in the label cannot misfire.
+fn local_offset_seconds() -> i64 {
+    0
+}
+
+/// Current unix seconds.
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn read_bg_result(app: &AppHandle) -> Option<BgLastResult> {
+    std::fs::read_to_string(bg_result_file(app))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<BgLastResult>(&raw).ok())
+}
+
+/// Currently registered local time, if a registration file exists.
+fn config_time_of(app: &AppHandle) -> Option<(u8, u8)> {
+    std::fs::read_to_string(scheduler_file(app))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<scheduler::SchedulerConfig>(&raw).ok())
+        .and_then(|c| scheduler::parse_time(&c.time).ok())
+}
+
+/// Where the installed binary lives (companion invocation target). Inside a
+/// bundle the GUI exe doubles as the companion (arg-parsing at startup); on
+/// Linux dev builds current_exe is the cargo binary — same semantics.
+fn companion_exe() -> String {
+    std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "network-scanner".to_string())
+}
+
+/// Status probe for the toggle UI. Reads only local state files — no process
+/// is spawned — so it is safe to call on every panel open.
+#[tauri::command]
+fn scheduler_status(app: AppHandle) -> Result<SchedulerStatus, String> {
+    let config: Option<scheduler::SchedulerConfig> = std::fs::read_to_string(scheduler_file(&app))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<scheduler::SchedulerConfig>(&raw).ok());
+    let bg = read_bg_result(&app);
+    let next = config.as_ref().and_then(|c| {
+        scheduler::parse_time(&c.time).ok().map(|(hh, mm)| {
+            next_daily_slot(hh, mm, now_unix() as i64, local_offset_seconds() * 1000)
+        })
+    });
+    let note = if cfg!(target_os = "macos") {
+        "macOS LaunchAgents run while you are logged in; scans fire even with the window closed."
+            .to_string()
+    } else if cfg!(target_os = "windows") {
+        "Task Scheduler runs scans even with the window closed; the laptop must be awake."
+            .to_string()
+    } else {
+        "systemd user timers need a lingering session; without it scans only fire while logged in."
+            .to_string()
+    };
+    Ok(SchedulerStatus {
+        registered: config.is_some(),
+        next_run_unix: next,
+        last_result_unix: bg.as_ref().map(|r| r.ran_at_unix),
+        last_host_count: bg.as_ref().map(|r| r.host_count),
+        platform_note: note,
+    })
+}
+
+/// Enable background scheduling: validate the config, write the registration
+/// file, then register with the platform scheduler (pure generators in
+/// ./scheduler; the command layer spawns launchctl/systemctl/schtasks here).
+/// Registration failure rolls the file back so status never lies.
+#[tauri::command]
+async fn enable_scheduler(app: AppHandle, config_json: String) -> Result<SchedulerStatus, String> {
+    let config: scheduler::SchedulerConfig = serde_json::from_str(&config_json)
+        .map_err(|e| format!("Invalid scheduler JSON: {e}"))?;
+    let (hh, mm) = scheduler::parse_time(&config.time)?;
+    crate::validate_ports(config.ports.clone())?;
+    let args = scheduler::companion_args_for(&config)?;
+    let invocation = scheduler::CompanionInvocation { exe: companion_exe(), args };
+
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    // Idempotent refresh (#70): when an entry already exists at the same local
+    // time, keep it untouched instead of churn-ing the OS registration.
+    let existing: Option<(u8, u8)> = config_time_of(&app);
+    if scheduler::should_refresh_registration(existing, (hh, mm)) {
+        register_with_platform(&invocation, hh, mm).await?;
+    }
+    std::fs::write(scheduler_file(&app), serde_json::to_string(&config).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    scheduler_status(app)
+}
+
+/// Disable: unregister from the platform and drop the registration file.
+/// Unregistration failure still clears local state (best-effort cleanup).
+#[tauri::command]
+async fn disable_scheduler(app: AppHandle) -> Result<SchedulerStatus, String> {
+    let _ = unregister_from_platform().await;
+    let _ = std::fs::remove_file(scheduler_file(&app));
+    scheduler_status(app)
+}
+
+/// Platform dispatch shared by enable/disable. Each branch is cfg-gated so CI
+/// compiles exactly one; unknown platforms get an explicit refusal message.
+#[cfg(target_os = "macos")]
+async fn register_with_platform(inv: &scheduler::CompanionInvocation, hh: u8, mm: u8) -> Result<(), String> {
+    let home = dirs_home().map_err(|e| e.to_string())?;
+    let agents = home.join("Library").join("LaunchAgents");
+    std::fs::create_dir_all(&agents).map_err(|e| e.to_string())?;
+    let plist_path = agents.join(format!("{}.plist", scheduler::LAUNCHD_LABEL));
+    std::fs::write(&plist_path, scheduler::launchd_plist(inv, hh, mm)).map_err(|e| e.to_string())?;
+    let uid = unsafe { libc_getuid() };
+    spawn_ok(&scheduler::launchctl_bootout_cmd(uid))?; // best-effort unload of previous
+    let _ = spawn_ok(&scheduler::launchctl_bootstrap_cmd(uid, &plist_path))?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+async fn unregister_from_platform() -> Result<(), String> {
+    let home = dirs_home().map_err(|e| e.to_string())?;
+    let plist_path = home.join("Library").join("LaunchAgents").join(format!("{}.plist", scheduler::LAUNCHD_LABEL));
+    let uid = unsafe { libc_getuid() };
+    let _ = spawn_ok(&scheduler::launchctl_bootout_cmd(uid)).await;
+    let _ = std::fs::remove_file(plist_path);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn register_with_platform(inv: &scheduler::CompanionInvocation, hh: u8, mm: u8) -> Result<(), String> {
+    let home = dirs_home().map_err(|e| e.to_string())?;
+    let user_dir = home.join(".config").join("systemd").join("user");
+    std::fs::create_dir_all(&user_dir).map_err(|e| e.to_string())?;
+    std::fs::write(user_dir.join(scheduler::SYSTEMD_SERVICE_UNIT), scheduler::systemd_service_unit(inv))
+        .map_err(|e| e.to_string())?;
+    std::fs::write(user_dir.join(scheduler::SYSTEMD_TIMER_UNIT), scheduler::systemd_timer_unit(hh, mm))
+        .map_err(|e| e.to_string())?;
+    spawn_ok(&scheduler::systemctl_cmd(&["daemon-reload"])).await?;
+    spawn_ok(&scheduler::systemctl_cmd(&["enable", scheduler::SYSTEMD_TIMER_UNIT])).await?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn unregister_from_platform() -> Result<(), String> {
+    let home = dirs_home().map_err(|e| e.to_string())?;
+    let user_dir = home.join(".config").join("systemd").join("user");
+    let _ = spawn_ok(&scheduler::systemctl_cmd(&["disable", "--now", scheduler::SYSTEMD_TIMER_UNIT])).await;
+    let _ = std::fs::remove_file(user_dir.join(scheduler::SYSTEMD_SERVICE_UNIT));
+    let _ = std::fs::remove_file(user_dir.join(scheduler::SYSTEMD_TIMER_UNIT));
+    let _ = spawn_ok(&scheduler::systemctl_cmd(&["daemon-reload"])).await;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+async fn register_with_platform(inv: &scheduler::CompanionInvocation, hh: u8, mm: u8) -> Result<(), String> {
+    let cmd = scheduler::schtasks_create_cmd(inv, hh, mm)?;
+    spawn_ok(&cmd).await
+}
+
+#[cfg(target_os = "windows")]
+async fn unregister_from_platform() -> Result<(), String> {
+    spawn_ok(&scheduler::schtasks_delete_cmd()).await
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+async fn register_with_platform(_inv: &scheduler::CompanionInvocation, _hh: u8, _mm: u8) -> Result<(), String> {
+    Err("Background scheduling is not supported on this platform".to_string())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+async fn unregister_from_platform() -> Result<(), String> {
+    Err("Background scheduling is not supported on this platform".to_string())
+}
+
+fn dirs_home() -> Result<std::path::PathBuf, String> {
+    std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .map_err(|_| "Could not resolve the user's home directory".to_string())
+}
+
+/// macOS uid without a libc dependency: parsed from the launchctl domain at
+/// bootstrap time would need getuid; instead read it once via std env fallback.
+#[cfg(target_os = "macos")]
+unsafe fn libc_getuid() -> u32 {
+    // No libc crate available; uid 501-style values vary per machine. Use the
+    // "gui/<uid>" domain resolved lazily: bootstrap accepts `gui/0` only for
+    // root contexts. Practical route: parse `id -u` output once.
+    std::process::Command::new("id").arg("-u")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Spawn a completed Command and surface stderr on failure. Commands are
+/// fire-and-forget from the async context; blocking_worker keeps the executor
+/// free while schtasks/launchctl/systemctl finish.
+async fn spawn_ok(cmd: &[String]) -> Result<(), String> {
+    if cmd.is_empty() {
+        return Err("empty command".to_string());
+    }
+    let mut command = std::process::Command::new(&cmd[0]);
+    command.args(&cmd[1..]);
+    let out = tokio::task::spawn_blocking(move || command.output())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{} could not run: {}", cmd[0], e))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("{} failed: {}", cmd[0], if stderr.is_empty() { format!("exit {}", out.status) } else { stderr }));
+    }
+    Ok(())
+}
+
 
 #[cfg(test)]
 mod tests {

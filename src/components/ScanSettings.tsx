@@ -14,6 +14,10 @@ interface ScanSettingsProps {
   initialSubnet: string | null; // null = auto-detect local /24
   initialMonitorInterval: number; // seconds between scans, 0 = off
   initialIpv6Prefixes: SelectedIpv6Prefix[]; // explicit v6 prefixes and optional interface scope
+  /** OS-native scheduled scan state (issue #70); null while still loading. */
+  schedulerStatus: import("@/lib/backend").OsSchedulerStatus | null;
+  /** Toggle the OS scheduler registration; called with the desired enabled state. */
+  onSchedulerToggle: (enabled: boolean) => void;
   onClose: () => void;
   onSave: (ports: number[] | null, subnet: string | null, monitorInterval: number, ipv6Prefixes: SelectedIpv6Prefix[]) => void;
 }
@@ -35,7 +39,7 @@ function parsePorts(input: string): { ports: number[] | null } | { error: string
   return { ports: [...seen].sort((a, b) => a - b) };
 }
 
-export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitorInterval, initialIpv6Prefixes, onClose, onSave }: ScanSettingsProps) {
+export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitorInterval, initialIpv6Prefixes, schedulerStatus, onSchedulerToggle, onClose, onSave }: ScanSettingsProps) {
   const [portsText, setPortsText] = useState("");
   const [subnetText, setSubnetText] = useState("");
   const [monitorInterval, setMonitorInterval] = useState(0);
@@ -157,6 +161,29 @@ export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitor
           <div className="flex gap-2">
             <Button variant="outline" onClick={onClose}>Cancel</Button>
             <Button onClick={handleSave}>Save</Button>
+
+          <div className="rounded-md border border-border p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <label htmlFor="scheduler-toggle" className="text-sm font-medium">OS scheduled scans</label>
+                <p className="mt-0.5 text-xs text-muted-foreground">                  {schedulerStatus === null
+                    ? "Checking scheduler…"
+                    : schedulerStatus.registered
+                      ? `Registered — ${schedulerStatus.platformNote}`
+                      : "Not registered — enable to let the app wake itself daily and run one scan while closed."}
+                </p>
+              </div>
+              <input
+                id="scheduler-toggle"
+                type="checkbox"
+                checked={Boolean(schedulerStatus?.registered)}
+                disabled={schedulerStatus === null}
+                onChange={(e) => onSchedulerToggle(e.target.checked)}
+                className="h-4 w-4 shrink-0 accent-primary"
+              />
+            </div>
+          </div>
+
           </div>
         </div>
       </div>

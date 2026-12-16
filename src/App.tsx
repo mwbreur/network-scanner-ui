@@ -30,6 +30,7 @@ import {
 } from "@/lib/device-identity";
 import { mergeHostMaps } from "@/lib/ipv6";
 import { useScheduleRunner } from "@/hooks/useScheduleRunner";
+import { schedulerStatus as fetchSchedulerStatus, enableScheduler, disableScheduler, type OsSchedulerStatus } from "@/lib/backend";
 import type { HostState, AppState, HostInfo } from "@/types";
 
 function App() {
@@ -67,6 +68,29 @@ function App() {
     if (monitorInterval !== undefined) {
       setMonitorInterval(monitorInterval);
       localStorage.setItem("nsr-monitor-interval", String(monitorInterval));
+    }
+  }, []);
+
+  // OS-native scheduled scan registration state (issue #70); null = loading.
+  const [osScheduler, setOsScheduler] = useState<OsSchedulerStatus | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void fetchSchedulerStatus().then((s) => { if (!cancelled) setOsScheduler(s); });
+    return () => { cancelled = true; };
+  }, []);
+
+  const handleSchedulerToggle = useCallback(async (enabled: boolean) => {
+    try {
+      const status = enabled
+        ? await enableScheduler({
+            time: "03:00", // daily companion scan at 03:00 local time
+            subnet: scanOptionsRef.current.subnet ?? null,
+            ports: scanOptionsRef.current.ports ?? null,
+          })
+        : await disableScheduler();
+      setOsScheduler(status);
+    } catch (err) {
+      console.error("scheduler toggle failed:", err);
     }
   }, []);
 
@@ -545,6 +569,8 @@ function App() {
         initialSubnet={scanOptions.subnet ?? null}
         initialMonitorInterval={monitorInterval}
         initialIpv6Prefixes={scanOptions.ipv6Prefixes ?? []}
+        schedulerStatus={osScheduler}
+        onSchedulerToggle={handleSchedulerToggle}
         onClose={() => setSettingsOpen(false)}
         onSave={updateScanOptions}
       />
