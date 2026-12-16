@@ -48,7 +48,7 @@ Use the native desktop build for real network discovery. Desktop scan results an
 - Discover local IPv6 prefixes from operating-system network interfaces.
 - Scan selected prefixes with a hard cap of 512 enumerated addresses per prefix.
 - Handle link-local addresses with the selected interface scope and perform IPv6 reverse-DNS lookups.
-- IPv6 is a separate workflow from the IPv4 profile scanner. Its cancellation, concurrency and progress handling are still being improved in [issue #56](https://github.com/mwbreur/network-scanner-ui/issues/56).
+- IPv6 probing runs with bounded parallel probes; stopping a scan cancels in-flight work and returns the partial results gathered so far (#68).
 
 ### Device details and identification
 
@@ -62,6 +62,8 @@ For discovered hosts, the scanner can collect:
 
 The inventory can associate observations across changing IP addresses when a usable unicast MAC address is available. Randomized, invalid or unsuitable MAC addresses are not treated as stable hardware identities. Devices without a reliable MAC fall back to IP-based identity. User annotations can add a friendly name, device type and tags.
 
+The identity management tab supports merging and splitting device records with an audit trail of every change, plus exporting and importing the inventory (#54, #66). Multicast MAC addresses are rejected as identity keys.
+
 ### Topology
 
 The topology view groups discovered devices by subnet and draws an interactive layer-3 inventory map. It supports search by IP, hostname or vendor; filtering by scan-change status; zooming, panning and fitting; selecting a device to open its details; and a keyboard-accessible grouped-list fallback.
@@ -74,7 +76,9 @@ The diagram represents inferred inventory relationships and subnet grouping. It 
 - Immutable snapshots preserve scan results for later comparison.
 - Snapshot retention is configurable (default 20, maximum 200).
 - The Devices history view aggregates first-seen, last-seen and appearance counts without retaining every full snapshot in memory.
-- Optional in-app schedules can run scans on a recurring basis while the application is running.
+- Optional in-app schedules can run scans on a recurring basis while the application is running, with an opt-in UI toggle and last-run display (#71).
+- Each schedule keeps a run ledger of its past runs (#40).
+- A headless `--scan` companion mode lets OS-native schedulers (cron, Task Scheduler, launchd) run scans while the desktop app is closed (#69).
 
 Cancelled or failed scans are distinguished from complete snapshots so an interrupted scan is not mistaken for proof that every missing device went offline.
 
@@ -150,6 +154,11 @@ src/
 
 src-tauri/
   src/lib.rs               Tauri commands and IPv4 scan orchestration
+  src/main.rs              Entry point; dispatches companion vs. GUI mode
+  src/companion.rs         Headless --scan mode for OS-native schedulers
+  src/scheduler.rs         Schedule definitions and run ledger
+  src/ipv4_discover.rs     Local IPv4 adapter enumeration without a public route
+  src/ipv6_discover.rs     Cross-platform interface discovery (BSD/Windows variants)
   src/discovery.rs         Hostname, ARP, MAC and vendor enrichment
   src/dns.rs               DNS packet parsing and resolver helpers
   src/ipv6.rs              IPv6 prefix discovery and scanning
@@ -171,11 +180,8 @@ img/
 
 Network Scanner is actively evolving. The following capabilities are not currently provided or have known limitations:
 
-- **IPv4 interface selection:** automatic local IPv4 selection currently relies on the operating system's route choice. Isolated or offline networks can expose an edge case; see [issue #42](https://github.com/mwbreur/network-scanner-ui/issues/42).
-- **IPv6 scan controls:** cancellation, concurrency and progress reporting need to be brought in line with the IPv4 workflow; see [issue #56](https://github.com/mwbreur/network-scanner-ui/issues/56).
 - **mDNS / SSDP:** multicast discovery for devices that do not provide useful TCP responses is tracked in [issue #46](https://github.com/mwbreur/network-scanner-ui/issues/46).
-- **Background scheduling:** recurring scans are currently tied to the running application. Running scans while the app is closed is tracked in [issue #47](https://github.com/mwbreur/network-scanner-ui/issues/47).
-- **Inventory merge/split and portable inventory backup:** richer manual identity management and inventory import/export are tracked in [issue #54](https://github.com/mwbreur/network-scanner-ui/issues/54).
+- **No built-in background daemon:** scheduled scans run while the app is open or via the `--scan` companion mode under an OS-native scheduler; there is no bundled service/daemon of its own.
 
 Other practical boundaries:
 - TCP probing is not a full vulnerability assessment and does not prove that a host is secure.
