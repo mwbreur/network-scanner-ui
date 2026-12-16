@@ -170,6 +170,24 @@ pub fn launchctl_bootout_cmd(uid: u32) -> Vec<String> {
     vec!["launchctl".into(), "bootout".into(), format!("gui/{uid}/{LAUNCHD_LABEL}")]
 }
 
+/// `launchctl print gui/<uid>/<label>` — query the agent's real load state
+/// (#74). Exits 0 only when the agent is loaded in the GUI domain.
+#[cfg(target_os = "macos")]
+pub fn launchctl_print_cmd(uid: u32) -> Vec<String> {
+    vec!["launchctl".into(), "print".into(), format!("gui/{uid}/{LAUNCHD_LABEL}")]
+}
+
+/// #74 registration policy: state comes from launchd itself, never from the
+/// registration file's existence. A completed `launchctl print` run exits 0
+/// only for a loaded agent; any other exit (absent agent, signal-killed run)
+/// means "not registered". Spawn failures are errors the caller propagates.
+// Only the macOS branch of lib.rs calls this; other hosts compile it out of
+// use, so allow(dead_code) keeps clippy honest (same pattern as the constants).
+#[allow(dead_code)]
+pub fn launchd_registered(exit_code: Option<i32>) -> bool {
+    exit_code.is_some_and(|c| c == 0)
+}
+
 // ---- Linux systemd user units ----
 
 // ---- Linux systemd user units ----
@@ -364,6 +382,20 @@ mod tests {
             vec!["launchctl", "bootstrap", "gui/501", "/Users/m/Library/LaunchAgents/x.plist"]
         );
         assert_eq!(launchctl_bootout_cmd(501), vec!["launchctl", "bootout", format!("gui/501/{LAUNCHD_LABEL}")]);
+        assert_eq!(
+            launchctl_print_cmd(501),
+            vec!["launchctl", "print", format!("gui/501/{LAUNCHD_LABEL}")]
+        );
+    }
+
+    #[test]
+    fn launchd_registered_policy() {
+        // #74: exit 0 → registered; anything else (agent absent, killed by
+        // signal) → not registered. No file-existence fallback anywhere.
+        assert!(launchd_registered(Some(0)));
+        assert!(!launchd_registered(Some(36)));
+        assert!(!launchd_registered(Some(1)));
+        assert!(!launchd_registered(None));
     }
 
     #[cfg(target_os = "linux")]
