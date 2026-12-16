@@ -134,15 +134,18 @@ pub(crate) fn resolvers_from_ipconfig(output: &str) -> Vec<String> {
             None
         };
         let Some(value) = value else { continue };
-        let before = servers.len();
+        let mut saw_ip = false;
         for token in value.split_whitespace() {
             let token = token.trim_matches(|c: char| c == ',' || c == '[' || c == ']');
-            if token.parse::<std::net::IpAddr>().is_ok() && !servers.iter().any(|s| s == token) {
-                servers.push(token.to_string());
+            if token.parse::<std::net::IpAddr>().is_ok() {
+                saw_ip = true;
+                if !servers.iter().any(|s| s == token) {
+                    servers.push(token.to_string());
+                }
             }
         }
         // A non-labelled continuation line with no IP ends the DNS block.
-        if !is_dns_label && servers.len() == before {
+        if !is_dns_label && !saw_ip {
             in_dns_block = false;
         }
     }
