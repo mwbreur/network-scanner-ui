@@ -270,7 +270,9 @@ mod windows {
                 return None;
             }
             // sin_addr follows len(1)+family(1)+port(2) = 4 bytes.
-            Some(Ipv4Addr::from(std::slice::from_raw_parts(sockaddr.add(4), 4)))
+            let mut octets = [0u8; 4];
+            octets.copy_from_slice(std::slice::from_raw_parts(sockaddr.add(4), 4));
+            Some(Ipv4Addr::from(octets))
         }
     }
 
@@ -288,7 +290,9 @@ mod windows {
             if family != AF_INET as u16 {
                 return None;
             }
-            Some(std::slice::from_raw_parts(sockaddr.add(8), 4))
+            let mut mask = [0u8; 4];
+            mask.copy_from_slice(std::slice::from_raw_parts(sockaddr.add(8), 4));
+            Some(mask)
         }
     }
 
@@ -301,7 +305,7 @@ mod windows {
 
         // Two-call pattern: the first call fails with ERROR_BUFFER_OVERFLOW and
         // reports the size Windows actually needs.
-        let last_error;
+        let mut last_error;
         loop {
             // SAFETY: buffer is at least `size` bytes; the API writes only within
             // it and updates *size when the buffer is too small.
