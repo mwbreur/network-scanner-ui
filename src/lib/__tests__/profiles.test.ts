@@ -62,3 +62,44 @@ test("presets validate against the same rules", () => {
     assert.ok(!("error" in validateProfile(p)), p.name);
   }
 });
+
+test("import rejects invalid targets and ports instead of accepting them (issue #90)", () => {
+  const badTarget = JSON.stringify({
+    schemaVersion: 1,
+    profiles: [{ name: "bad-target", targets: ["192.168.1.5/24"], ports: [80] }],
+  });
+  const res = importProfilesJson(badTarget);
+  assert.ok("error" in res);
+  assert.ok(res.error.includes("ambiguous") || res.error.includes("valid IPv4"));
+
+  const badPort = JSON.stringify({
+    schemaVersion: 1,
+    profiles: [{ name: "bad-port", targets: ["192.168.1.0/24"], ports: [70000] }],
+  });
+  const res2 = importProfilesJson(badPort);
+  assert.ok("error" in res2);
+  assert.ok(res2.error.includes("1-65535"));
+});
+
+test("import normalizes accepted profiles and round-trips exported settings", () => {
+  const ok = JSON.stringify({
+    schemaVersion: 1,
+    profiles: [{ name: " good ", targets: ["192.168.1.0/24", " 10.1.0.0/24 "], ports: [80, 443, 80], timeout_ms: 500 }],
+  });
+  const res = importProfilesJson(ok);
+  assert.ok(!("error" in res));
+  const p = res.profiles[0];
+  assert.equal(p.name, "good");
+  assert.deepEqual(p.targets, ["192.168.1.0/24", "10.1.0.0/24"]);
+  assert.deepEqual(p.ports, [80, 443]);
+  assert.equal(p.timeoutMs, 500);
+
+  // exportProfilesJson emits camelCase keys - importing its own output must
+  // keep timeoutMs/concurrency instead of silently dropping them.
+  const rt = importProfilesJson(
+    exportProfilesJson([{ name: "rt", targets: ["192.168.1.0/24"], ports: [22], timeoutMs: 300, concurrency: 4 }]),
+  );
+  assert.ok(!("error" in rt));
+  assert.equal(rt.profiles[0].timeoutMs, 300);
+  assert.equal(rt.profiles[0].concurrency, 4);
+});

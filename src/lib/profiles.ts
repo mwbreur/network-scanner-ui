@@ -50,7 +50,13 @@ function fromWire(raw: Record<string, unknown>): ScanProfile {
     name: String(raw.name ?? ""),
     targets: Array.isArray(raw.targets) ? raw.targets.map(String) : [],
     ports: Array.isArray(raw.ports) ? raw.ports.map(Number) : [],
-    timeoutMs: typeof raw.timeout_ms === "number" ? raw.timeout_ms : null,
+    // Files exported by exportProfilesJson carry camelCase timeoutMs; older
+    // hand-written files use snake_case timeout_ms - accept both spellings so
+    // an exported file round-trips its settings instead of silently losing them.
+    timeoutMs:
+      typeof raw.timeout_ms === "number" ? raw.timeout_ms
+      : typeof raw.timeoutMs === "number" ? raw.timeoutMs
+      : null,
     concurrency: typeof raw.concurrency === "number" ? raw.concurrency : null,
   };
 }
@@ -163,7 +169,12 @@ export function importProfilesJson(json: string): { profiles: ScanProfile[] } | 
   for (const raw of file.profiles) {
     const profile = fromWire(raw as unknown as Record<string, unknown>);
     if (!profile.name) return { error: "A profile in the file has no name" };
-    valid.push(profile);
+    // Issue #90: imported profiles must pass the same validation as the
+    // create path - invalid CIDRs, ports or limits are rejected with the
+    // validator's named error instead of slipping through un-checked.
+    const check = validateProfile(profile);
+    if ("error" in check) return { error: check.error };
+    valid.push(check.profile);
   }
   return { profiles: valid };
 }
