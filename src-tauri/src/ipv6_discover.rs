@@ -6,10 +6,58 @@
 // building a DiscoveredPrefix from an address/length, turning a subnet mask
 // into a prefix length, and deduplicating results — lives here so it can be
 // unit-tested on any host OS.
+//
+// Issues #80/#81: the sockaddr decode helpers below (per-dialect sa_family
+// offset and the alignment-free field decoder) live here so their math is
+// unit-tested on Linux even though only the macOS/BSD and Windows backends
+// consume them.
 
 use std::net::Ipv6Addr;
 
 use crate::ipv6::DiscoveredPrefix;
+
+// --- Cross-dialect sockaddr decoding helpers (issue #80) ------------------
+
+/// Byte offset of the `sa_family` field within a POSIX `struct sockaddr`,
+/// resolved per dialect (issue #80): Darwin and iOS lead with `sa_len`
+/// (family at byte 1); every other supported dialect (Linux, NetBSD, OpenBSD,
+/// FreeBSD, Windows) puts the family first at byte 0. Backends read the
+/// family through [`family_at`] plus this constant instead of hard-coding
+/// one dialect's struct ordering.
+#[allow(dead_code)] // consumed by the BSD backend (issue #80)
+pub(crate) const SA_FAMILY_OFFSET: usize = if cfg!(any(target_os = "macos", target_os = "ios")) {
+    1
+} else {
+    0
+};
+
+/// Read the socket-family byte from raw sockaddr storage at the given
+/// offset. Returns None when the buffer is too short to contain it, so a
+/// truncated/corrupt entry decodes to "skip" instead of reading garbage.
+#[allow(dead_code)] // consumed by the BSD backend (issue #80)
+pub(crate) fn family_at(raw: &[u8], offset: usize) -> Option<u8> {
+    raw.get(offset).copied()
+}
+
+/// Decode family + network-address bytes from a sockaddr_in6-style buffer
+/// using pure slice indexing — no pointer casts, no unaligned references,
+/// no undefined-behaviour class (issue #81). The leading eight bytes hold
+/// len/family/port/flowinfo in dialect-dependent order, but the IPv6 address
+/// sits at byte offset 8..24 (big-endian) in every dialect, and the family
+/// lands at bytes 0..2 little-endian on Windows. Returns None when the buffer
+/// is shorter than 24 bytes rather than reading past its end.
+#[allow(dead_code)] // consumed by the Windows backend (issue #81)
+pub(crate) fn decode_sockaddr_fields(buf: &[u8]) -> Option<(u16, [u8; 16])> {
+    if buf.len() < 24 {
+        return None;
+    }
+    let family = u16::from_le_bytes([buf[0], buf[1]]);
+    // copy_from_slice is a memcpy-based read: alignment-independent by
+    // construction, unlike dereferencing a misaligned &u16/&u32 reference.
+    let mut addr = [0u8; 16];
+    addr.copy_from_slice(&buf[8..24]);
+    Some((family, addr))
+}
 
 /// Build the normalized `DiscoveredPrefix` for one interface address.
 /// Host bits are masked off, the sample range honours MAX_PREFIX_ADDRS and
@@ -26,7 +74,10 @@ pub(crate) fn build_prefix(addr: Ipv6Addr, len: u8, iface: Option<String>) -> Di
         scope: crate::ipv6::classify_prefix(network).to_string(),
         interface: iface,
         total_addrs: 1u128
-            .checked_shl((128 - u32::from(len)).min(127))
+            // saturating_sub so lengths above 128 clamp to /128 semantics
+            // instead of underflowing the subtraction (panics in debug
+            // builds, issue #82).
+            .checked_shl(128u32.saturating_sub(u32::from(len)).min(127))
             .unwrap_or(u128::MAX),
     }
 }
@@ -134,5 +185,51 @@ mod tests {
         let out = dedupe_by_interface(vec![a.clone(), dup, other.clone()]);
         assert_eq!(out.len(), 2);
         assert!(out.contains(&a) && out.contains(&other));
+    }
+
+    #[test]
+    fn family_offset_follows_the_platform_dialect() {
+        // Issue #80: Darwin/iOS lead with sa_len; family-first dialects
+        // (incl. this Linux test host) put it at byte 0.
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        assert_eq!(SA_FAMILY_OFFSET, 1);
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        assert_eq!(SA_FAMILY_OFFSET, 0);
+    }
+
+    #[test]
+    fn family_at_reads_the_byte_or_refuses_short_buffers() {
+        let raw = [0u8, 0x1e, 0x02]; // e.g. family byte 30 at offset 1
+        assert_eq!(family_at(&raw, 1), Some(0x1e));
+        assert_eq!(family_at(&raw, 0), Some(0u8));
+        assert_eq!(family_at(&[], 0), None);
+        assert_eq!(family_at(&[0x01], 1), None); // offset past buffer end
+    }
+
+    #[test]
+    fn decode_sockaddr_fields_copies_address_big_endian_without_pointers() {
+        // Exercises the same decode path the Windows probe feed uses
+        // (issue #81): hand-built sockaddr_in6 bytes, no unsafe involved.
+        let mut buf = vec![0u8; 32];
+        buf[0..2].copy_from_slice(&23u16.to_le_bytes()); // AF_INET6 on Windows
+        buf[8] = 0xfe;
+        buf[9] = 0x80;
+        buf[23] = 0x42;
+        let (family, addr) = decode_sockaddr_fields(&buf).unwrap();
+        assert_eq!(family, 23);
+        assert_eq!(Ipv6Addr::from(addr).to_string(), "fe80::42");
+        // Too-short buffers are refused instead of reading past the end.
+        assert!(decode_sockaddr_fields(&buf[..23]).is_none());
+        assert!(decode_sockaddr_fields(&[]).is_none());
+    }
+
+    #[test]
+    fn build_prefix_clamps_lengths_above_128_without_overflow() {
+        // Issue #82: out-of-range lengths must clamp to /128 semantics and
+        // never wrap or panic the address-count shift.
+        let clamped = build_prefix("fd00::abcd".parse().unwrap(), 200, None);
+        assert_eq!(clamped.total_addrs, 1);
+        let full = build_prefix("fd00::abcd".parse().unwrap(), 128, None);
+        assert_eq!(full.total_addrs, 1);
     }
 }
