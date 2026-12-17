@@ -3,7 +3,8 @@
 
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { applyHostSwitch } from "@/lib/fingerprint-view";
 import { fingerprintHost, isTauri, type FingerprintReport } from "@/lib/backend";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -15,6 +16,16 @@ export function HostFingerprint({ host }: { host: HostState }) {
   const [useSnmp, setUseSnmp] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Issue #93: a host switch must never carry the previous device's report,
+  // error or busy flag into the new selection.
+  useEffect(() => {
+    const fresh = applyHostSwitch({ report, error, busy });
+    setReport(fresh.report);
+    setError(fresh.error);
+    setBusy(fresh.busy);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [host.ip]);
 
   const run = async () => {
     setBusy(true);
