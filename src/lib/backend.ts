@@ -3,6 +3,7 @@
 
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { toWire, validateProfile, type PreflightSummary, type ScanProfile } from "@/lib/profiles";
+import { ipv6PrefixFromWire } from "@/lib/wire";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { resolveDemoTargets, DEMO_LOCAL_LAST_OCTET } from "@/lib/demo-targets";
 import type { HostInfo, MulticastDiscoveryResult, ScanProgress, ScanResult } from "@/types";
@@ -263,14 +264,7 @@ const DEMO_V6_HOSTS: Array<[string, number[]]> = [
 export async function discoverIpv6Prefixes(): Promise<DiscoveredIpv6Prefix[]> {
   if (isTauri) {
     const rows = await tauriInvoke<any[]>("discover_ipv6_prefixes");
-    return rows.map((r) => ({
-      prefix: r.prefix,
-      sampleFirst: r.sample_first,
-      sampleLast: r.sample_last,
-      scope: r.scope,
-      interface: r.interface ?? undefined,
-      totalAddrs: Number(r.total_addrs),
-    }));
+    return rows.map(ipv6PrefixFromWire);
   }
   return DEMO_V6_PREFIXES;
 }

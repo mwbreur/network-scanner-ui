@@ -22,6 +22,14 @@ export const csvEscape = (rawValue: string) => {
   return /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 };
 
+/** ISO stamp for CSV rows. Invalid or missing lastSeen yields "" instead of
+ * throwing, so one bad record can never kill the whole export (issue #89). */
+export function isoStamp(ms: number): string {
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? "" : d.toISOString();
+}
+
 export function exportHosts(hosts: HostState[], format: "csv" | "json" | "html") {
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
 
@@ -55,7 +63,7 @@ export function exportHosts(hosts: HostState[], format: "csv" | "json" | "html")
       host.info.vendor ?? "",
       host.info.latency_ms != null ? String(host.info.latency_ms) : "",
       host.status,
-      new Date(host.lastSeen).toISOString(),
+      isoStamp(host.lastSeen),
       host.info.open_ports.join(" "),
       host.info.tls ? `${host.info.tls.subject} (expires in ${host.info.tls.days_remaining}d)` : "",
       services,
