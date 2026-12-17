@@ -152,9 +152,30 @@ export function buildInventory(
   return [...byKey.values()].sort((a, b) => a.key.localeCompare(b.key));
 }
 
+/** Union of two evidence lists, newest reasoning first, deduplicated and
+ * sanitized (trim, drop empties, cap length) like sanitizeAnnotation does -
+ * so accumulated evidence survives repeated reconciles instead of being
+ * overwritten. Tolerates malformed (non-string) entries from old storage. */
+function mergeEvidence(oldList: unknown, freshList: unknown): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const oldItems = Array.isArray(oldList) ? oldList : [];
+  const freshItems = Array.isArray(freshList) ? freshList : [];
+  for (const raw of [...freshItems, ...oldItems]) {
+    if (typeof raw !== "string") continue;
+    const entry = raw.trim().slice(0, MAX_TEXT);
+    if (!entry || seen.has(entry)) continue;
+    seen.add(entry);
+    out.push(entry);
+  }
+  return out;
+}
+
 /** Reconcile a freshly built inventory against the persisted device registry
  * so identity and IP history survive rescans and app restarts. Records keep
- * their earlier firstSeen and accumulated IP list; new addresses append. */
+ * their earlier firstSeen and accumulated IP list; new addresses append.
+ * Evidence ACCUMULATES: the union of previous and freshly derived evidence,
+ * deduplicated (issue #87). */
 export function reconcileRegistry(
   registry: Record<string, DeviceRecord>,
   inventory: DeviceRecord[],
@@ -177,7 +198,7 @@ export function reconcileRegistry(
         // Identity basis upgrades when a previously MAC-less host gains a MAC.
         basis: record.basis,
         confidence: record.confidence,
-        evidence: record.evidence,
+        evidence: mergeEvidence(existing.evidence, record.evidence),
       };
     } else {
       next[record.key] = { ...record };
