@@ -225,10 +225,13 @@ const validIp = (v: unknown): v is string => {
 };
 
 /** Strictly validate one untrusted registry entry from an exported file. */
-function parseRecord(raw: unknown, key: string): DeviceRecord | null {
+// `alias` lets an export whose inner key differs from the normalized outer key
+// (e.g. a dotted MAC written verbatim) still validate: r.key must equal the
+// canonical key OR the original raw key (issue #86).
+function parseRecord(raw: unknown, key: string, alias?: string): DeviceRecord | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
-  if (r.key !== key || (r.basis !== "mac" && r.basis !== "ip")) return null;
+  if ((r.key !== key && r.key !== alias) || (r.basis !== "mac" && r.basis !== "ip")) return null;
   if (key.startsWith("mac:") && (!normalizeMac(key.slice(4)) || isRandomizedMac(key.slice(4)))) return null;
   if (key.startsWith("ip:") && !validIp(key.slice(3))) return null;
   if (r.confidence !== "high" && r.confidence !== "medium" && r.confidence !== "low") return null;
@@ -288,9 +291,20 @@ export function parseIdentityImport(
   let importedRecords = 0;
   let skippedRecords = 0;
   for (const [key, raw] of Object.entries(rawRegistry as Record<string, unknown>)) {
-    const record = parseRecord(raw, key);
+    // MAC keys normalize to the canonical colon form BEFORE storage so a
+    // dotted/dashed/case-varied export merges into the existing entry instead
+    // of duplicating it (issue #86). Invalid or randomized MACs are skipped.
+    let canon = key;
+    let alias: string | undefined;
+    if (key.startsWith("mac:")) {
+      const norm = normalizeMac(key.slice(4));
+      if (!norm || isRandomizedMac(norm)) { skippedRecords += 1; continue; }
+      canon = `mac:${norm}`;
+      alias = key;
+    }
+    const record = parseRecord(raw, canon, alias);
     if (!record) { skippedRecords += 1; continue; }
-    registry[key] = record;
+    registry[canon] = record;
     importedRecords += 1;
   }
 
@@ -300,11 +314,16 @@ export function parseIdentityImport(
   let skippedAnnotations = 0;
   if (rawAnnotations && typeof rawAnnotations === "object" && !Array.isArray(rawAnnotations)) {
     for (const [key, raw] of Object.entries(rawAnnotations as Record<string, unknown>)) {
-      const cleaned = sanitizeAnnotation(raw as Record<string, unknown> | null);
-      if (Object.keys(cleaned).length === 0) { skippedAnnotations += 1; continue; }
-      annotations[key] = cleaned as Record<string, unknown>;
-      importedAnnotations += 1;
+    let akey = key;
+    if (key.startsWith("mac:")) {
+      const norm = normalizeMac(key.slice(4));
+      if (norm && !isRandomizedMac(norm)) akey = `mac:${norm}`;
     }
+    const cleaned = sanitizeAnnotation(raw as Record<string, unknown> | null);
+    if (Object.keys(cleaned).length === 0) { skippedAnnotations += 1; continue; }
+    annotations[akey] = cleaned as Record<string, unknown>;
+    importedAnnotations += 1;
+  }
   }
   return { ok: true, importedRecords, skippedRecords, importedAnnotations, skippedAnnotations, registry, annotations };
 }
