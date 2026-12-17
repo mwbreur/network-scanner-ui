@@ -152,6 +152,37 @@ test("a device changing IPv4 address but keeping its MAC is the same record", ()
   assert.equal(record.lastSeen, 2000);
 });
 
+test("reconcile preserves accumulated evidence instead of eroding it (issue #87)", () => {
+  const key = "mac:00:1b:44:11:3a:b5";
+  const registry: Record<string, DeviceRecord> = {
+    [key]: {
+      key,
+      basis: "mac",
+      confidence: "high",
+      evidence: ["user confirmed via hostname 'living-room-tv'"],
+      ips: ["192.168.1.25"],
+      firstSeen: 1000,
+      lastSeen: 1000,
+      info: host({ mac: "00:1b:44:11:3a:b5" }),
+    },
+  };
+  const scan = buildInventory({ "192.168.1.99": host({ mac: "00:1b:44:11:3a:b5" }) }, 2000);
+  const after = reconcileRegistry(registry, scan, 2000);
+  const rec = after[key]!;
+  assert.ok(
+    rec.evidence.includes("user confirmed via hostname 'living-room-tv'"),
+    "previously accumulated evidence must survive the rescan",
+  );
+  assert.ok(
+    rec.evidence.some((e) => e.startsWith("validated MAC")),
+    "fresh scan evidence is appended, not replacing the old list",
+  );
+  // Re-reconciling the same observation is idempotent: no duplicate lines.
+  const sameScan = buildInventory({ "192.168.1.99": host({ mac: "00:1b:44:11:3a:b5" }) }, 3000);
+  const again = reconcileRegistry(after, sameScan, 3000);
+  assert.equal(again[key]!.evidence.length, rec.evidence.length);
+});
+
 test("registry entries persist through save/load and keep annotations by key", () => {
   const scan = buildInventory({ "192.168.1.25": host({ mac: "00:1b:44:11:3a:b5" }) }, 1000);
   saveDeviceRegistry(reconcileRegistry(loadDeviceRegistry(), scan, 1000));
