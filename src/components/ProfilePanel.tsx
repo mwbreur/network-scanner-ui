@@ -11,6 +11,7 @@ import {
   presetStandardInventory,
   type ScanProfile,
 } from "@/lib/profiles";
+import { renameProfile } from "@/lib/profile-rename";
 
 interface ProfilePanelProps {
   open: boolean;
@@ -26,6 +27,7 @@ function emptyProfile(subnet: string): ScanProfile {
 export function ProfilePanel({ open, defaultSubnet, onClose, onPickProfile }: ProfilePanelProps) {
   const [profiles, setProfiles] = useState<ScanProfile[]>([]);
   const [editing, setEditing] = useState<ScanProfile | null>(null);
+  const [editingOriginal, setEditingOriginal] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -33,6 +35,7 @@ export function ProfilePanel({ open, defaultSubnet, onClose, onPickProfile }: Pr
     if (open) {
       setProfiles(loadProfiles());
       setEditing(null);
+      setEditingOriginal(null);
       setError(null);
     }
   }, [open]);
@@ -53,12 +56,16 @@ export function ProfilePanel({ open, defaultSubnet, onClose, onPickProfile }: Pr
       setError(check.error);
       return;
     }
-    const existing = profiles.findIndex((p) => p.name === check.profile.name);
-    const next = [...profiles];
-    if (existing >= 0) next[existing] = check.profile;
-    else next.push(check.profile);
-    persist(next);
+    // Issue #92: key the update on the ORIGINAL name captured at edit-open so a
+    // rename updates in place instead of re-adding a duplicate profile.
+    const result = renameProfile(profiles, editingOriginal ?? check.profile.name, check.profile);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    persist(result.profiles);
     setEditing(null);
+    setEditingOriginal(null);
     setError(null);
   };
 
@@ -94,8 +101,8 @@ export function ProfilePanel({ open, defaultSubnet, onClose, onPickProfile }: Pr
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-semibold">Scan profiles</h2>
           <div className="flex gap-2">
-            <Button size="sm" variant="ghost" onClick={() => setEditing(presetQuickDiscovery([subnetForPreset]))}>+ Quick preset</Button>
-            <Button size="sm" variant="ghost" onClick={() => setEditing(presetStandardInventory([subnetForPreset]))}>+ Standard preset</Button>
+            <Button size="sm" variant="ghost" onClick={() => { setEditingOriginal(null); setEditing(presetQuickDiscovery([subnetForPreset])); }}>+ Quick preset</Button>
+            <Button size="sm" variant="ghost" onClick={() => { setEditingOriginal(null); setEditing(presetStandardInventory([subnetForPreset])); }}>+ Standard preset</Button>
           </div>
         </div>
 
@@ -134,7 +141,7 @@ export function ProfilePanel({ open, defaultSubnet, onClose, onPickProfile }: Pr
             </label>
             {error && <p className="text-sm text-red-400">{error}</p>}
             <div className="flex justify-end gap-2">
-              <Button size="sm" variant="ghost" onClick={() => { setEditing(null); setError(null); }}>Cancel</Button>
+              <Button size="sm" variant="ghost" onClick={() => { setEditing(null); setEditingOriginal(null); setError(null); }}>Cancel</Button>
               <Button size="sm" onClick={saveEditing}>Save profile</Button>
             </div>
           </div>
@@ -149,14 +156,14 @@ export function ProfilePanel({ open, defaultSubnet, onClose, onPickProfile }: Pr
                 </div>
                 <div className="flex gap-1">
                   <Button size="sm" variant="ghost" onClick={() => onPickProfile(p)}>Scan</Button>
-                  <Button size="sm" variant="ghost" onClick={() => setEditing({ ...p })}>Edit</Button>
+                  <Button size="sm" variant="ghost" onClick={() => { setEditing({ ...p }); setEditingOriginal(p.name); }}>Edit</Button>
                   <Button size="sm" variant="ghost" onClick={() => persist([...profiles, { ...p, name: `${p.name} (copy)`.slice(0, 40) }])}>Duplicate</Button>
                   <Button size="sm" variant="ghost" onClick={() => persist(profiles.filter((x) => x.name !== p.name))}>Delete</Button>
                 </div>
               </div>
             ))}
             <div className="flex justify-between pt-2">
-              <Button size="sm" variant="ghost" onClick={() => setEditing(emptyProfile(subnetForPreset))}>+ New profile</Button>
+              <Button size="sm" variant="ghost" onClick={() => { setEditingOriginal(null); setEditing(emptyProfile(subnetForPreset)); }}>+ New profile</Button>
               <div className="flex gap-2">
                 <Button size="sm" variant="ghost" onClick={() => fileInput.current?.click()}>Import…</Button>
                 <Button size="sm" variant="ghost" onClick={download} disabled={profiles.length === 0}>Export</Button>
