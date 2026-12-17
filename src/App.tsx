@@ -150,7 +150,10 @@ function App() {
   const scanStatusRef = useRef(state.scanStatus);
   scanStatusRef.current = state.scanStatus;
   // Kept separate from previousHostsRef so classification survives the success handler.
-  const baselineRef = useRef<Record<string, HostInfo>>({});
+  // State, not a ref: mutating a ref during async completions never re-renders,
+  // so baseline-classified hosts could show stale status until an unrelated
+  // state change (#113). setState on each assignment drives the re-render.
+  const [baselineMap, setBaselineMap] = useState<Record<string, HostInfo>>({});
 
   // Initialize theme
   useEffect(() => {
@@ -168,7 +171,7 @@ function App() {
         const saved = await getSavedState();
         if (saved && Object.keys(saved).length > 0) {
           previousHostsRef.current = saved;
-          baselineRef.current = saved;
+          setBaselineMap(saved);
           setState(prev => ({
             ...prev,
             scanResult: {
@@ -294,7 +297,7 @@ function App() {
       const cancelled = cancelledScanRef.current;
       cancelledScanRef.current = false;
       const baseline = previousHostsRef.current;
-      baselineRef.current = baseline;
+      setBaselineMap(baseline);
       if (!cancelled) previousHostsRef.current = result.hosts;
 
       const counts = persistScanOutcome(result, baseline, cancelled);
@@ -434,7 +437,7 @@ function App() {
   // what changed. Hosts present before but missing now are reported as removed.
   const hosts: HostState[] = (() => {
     if (!scanResult) return [];
-    const previous = baselineRef.current;
+    const previous = baselineMap;
     const lastSeen = Date.now();
 
     const classify = (ip: string, info: HostInfo): HostState => {

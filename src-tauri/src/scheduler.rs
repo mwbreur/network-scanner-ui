@@ -125,15 +125,6 @@ pub fn companion_args_for(config: &SchedulerConfig) -> Result<Vec<String>, Strin
 
 // ---- macOS launchd ----
 
-
-/// ~/Library/LaunchAgents/com.networkscanner.schedule.plist. StartCalendarInterval
-/// fires at the daily wall-clock slot; launchd also re-fires missed single slots
-/// on wake, which is exactly the sleep/wake policy issue #47 asks for (one run,
-/// never a catch-up burst). Path escaping follows the plist XML rules.
-#[cfg(target_os = "macos")]
-// ---- macOS launchd ----
-
-
 /// ~/Library/LaunchAgents/com.networkscanner.schedule.plist. StartCalendarInterval
 /// fires at the daily wall-clock slot; launchd also re-fires missed single slots
 /// on wake, which is exactly the sleep/wake policy issue #47 asks for (one run,
@@ -190,7 +181,6 @@ pub fn launchd_registered(exit_code: Option<i32>) -> bool {
 
 // ---- Linux systemd user units ----
 
-// ---- Linux systemd user units ----
 #[cfg(target_os = "linux")]
 pub fn systemd_service_unit(invocation: &CompanionInvocation) -> Result<String, String> {
     let mut exec = String::new();
@@ -307,6 +297,14 @@ fn shell_quote_exec(s: &str) -> Result<String, String> {
     if s.contains('"') || s.contains('\n') {
         return Err(format!("value cannot be represented in ExecStart: {s:?}"));
     }
+    // '%' introduces systemd percent-specifiers inside ExecStart (#111): refuse
+    // rather than emit '%%' — double-percent rules differ across systemd
+    // versions and quoting contexts, so refusal keeps behaviour predictable.
+    if s.contains('%') {
+        return Err(format!(
+            "value contains '%', which systemd treats as a percent-specifier introducer in ExecStart: {s:?}"
+        ));
+    }
     if s.chars().any(|c| c.is_whitespace()) {
         Ok(format!("\"{s}\""))
     } else {
@@ -346,6 +344,7 @@ mod tests {
         assert_eq!(shell_quote_exec("plain").unwrap(), "plain");
         assert!(shell_quote_exec("bad \"quote\"").is_err());
         assert!(shell_quote_exec("new\nline").is_err());
+        assert!(shell_quote_exec("/opt/app%dir/bin").is_err());
     }
 
     #[cfg(target_os = "linux")]

@@ -50,6 +50,9 @@ Use the native desktop build for real network discovery. Desktop scan results an
 - Handle link-local addresses with the selected interface scope and perform IPv6 reverse-DNS lookups.
 - IPv6 probing runs with bounded parallel probes; stopping a scan cancels in-flight work and returns the partial results gathered so far (#68).
 
+**Passive discovery**
+- Read-only mDNS and SSDP listeners surface local devices that do not answer TCP probes (#46).
+
 ### Device details and identification
 
 For discovered hosts, the scanner can collect:
@@ -135,34 +138,34 @@ The desktop scanning path does not require a cloud service. Reverse lookups use 
 
 ### Install dependencies
 
-\`\`\`bash
+```bash
 npm install
-\`\`\`
+```
 
 ### Run the desktop app in development
 
-\`\`\`bash
+```bash
 npm run tauri dev
-\`\`\`
+```
 
 ### Build a production desktop bundle
 
-\`\`\`bash
+```bash
 npm run tauri build
-\`\`\`
+```
 
 ### Run frontend checks
 
-\`\`\`bash
+```bash
 npm run build
 npm test
-\`\`\`
+```
 
 The build command runs the TypeScript compiler and Vite production build. The test command runs the repository's TypeScript test suite.
 
 ## Project structure
 
-\`\`\`
+```
 src/
   App.tsx                  Main UI and scan orchestration
   components/              Device details, topology, history, alerts and settings
@@ -192,13 +195,13 @@ img/
   hero.png                 Existing project hero image
   hostlist.png             Host-list screenshot
   pipeline.png             Scan pipeline illustration
-\`\`\`
+```
 
 ## Current limitations and roadmap
 
 Network Scanner is actively evolving. The following capabilities are not currently provided or have known limitations:
 
-- **mDNS / SSDP:** multicast discovery for devices that do not provide useful TCP responses is tracked in [issue #46](https://github.com/mwbreur/network-scanner-ui/issues/46).
+- **Multicast discovery depth:** mDNS/SSDP discovery shipped as read-only listeners (#46); actively interrogating discovered services is not implemented.
 - **No built-in background daemon:** scheduled scans run while the app is open or via the `--scan` companion mode under an OS-native scheduler; there is no bundled service/daemon of its own.
 
 Other practical boundaries:
@@ -213,17 +216,17 @@ Bug reports, reproducible findings and focused pull requests are welcome. For se
 
 Before submitting a change, run:
 
-\`\`\`bash
+```bash
 npm run build
 npm test
-\`\`\`
+```
 
 For Rust-side changes, also run the Rust tests from src-tauri:
 
-\`\`\`bash
+```bash
 cd src-tauri
 cargo test
-\`\`\`
+```
 
 ## License
 
