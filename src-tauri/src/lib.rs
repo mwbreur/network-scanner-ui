@@ -1546,7 +1546,7 @@ async fn register_with_platform(inv: &scheduler::CompanionInvocation, hh: u8, mm
     let home = dirs_home().map_err(|e| e.to_string())?;
     let user_dir = home.join(".config").join("systemd").join("user");
     std::fs::create_dir_all(&user_dir).map_err(|e| e.to_string())?;
-    std::fs::write(user_dir.join(scheduler::SYSTEMD_SERVICE_UNIT), scheduler::systemd_service_unit(inv))
+    std::fs::write(user_dir.join(scheduler::SYSTEMD_SERVICE_UNIT), scheduler::systemd_service_unit(inv)?)
         .map_err(|e| e.to_string())?;
     std::fs::write(user_dir.join(scheduler::SYSTEMD_TIMER_UNIT), scheduler::systemd_timer_unit(hh, mm))
         .map_err(|e| e.to_string())?;

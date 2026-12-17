@@ -192,16 +192,17 @@ pub fn launchd_registered(exit_code: Option<i32>) -> bool {
 
 // ---- Linux systemd user units ----
 #[cfg(target_os = "linux")]
-pub fn systemd_service_unit(invocation: &CompanionInvocation) -> String {
-    let exec = invocation
-        .args
-        .iter()
-        .fold(String::new(), |acc, a| format!("{acc} {}", shell_quote_exec(a)));
-    format!(
+pub fn systemd_service_unit(invocation: &CompanionInvocation) -> Result<String, String> {
+    let mut exec = String::new();
+    for arg in &invocation.args {
+        exec.push(' ');
+        exec.push_str(&shell_quote_exec(arg)?);
+    }
+    Ok(format!(
         "[Unit]\nDescription=Network Scanner scheduled companion scan\nAfter=network.target\n\n[Service]\nType=oneshot\nExecStart={exe}{extra}\n\n[Install]\nWantedBy=default.target\n",
-        exe = shell_quote_exec(&invocation.exe),
+        exe = shell_quote_exec(&invocation.exe)?,
         extra = if exec.is_empty() { String::new() } else { exec },
-    )
+    ))
 }
 
 pub fn systemd_timer_unit(hh: u8, mm: u8) -> String {
@@ -220,18 +221,22 @@ pub fn systemctl_cmd(args: &[&str]) -> Vec<String> {
     cmd
 }
 
-#[cfg(target_os = "windows")]
 // ---- Windows Task Scheduler ----
 
 /// One schtasks command line: program path first, then each argument. Quotes
 /// keep paths with spaces intact ("Network Scanner.app"); embedded quotes are
-/// refused rather than mangled because schtasks has no reliable escaping story.
+/// refused rather than mangled because schtasks has no reliable escaping story;
+/// control characters are refused too (they survive argv-direct spawn and would
+/// corrupt the stored task definition). Each quoted segment survives the spawn.
 pub fn task_command_line(invocation: &CompanionInvocation) -> Result<String, String> {
     let parts = std::iter::once(invocation.exe.as_str()).chain(invocation.args.iter().map(|s| s.as_str()));
     let mut out = String::new();
     for (i, part) in parts.enumerate() {
         if part.contains('"') || part.is_empty() {
             return Err("task command part contains a quote or is empty".to_string());
+        }
+        if part.chars().any(|c| c.is_control()) {
+            return Err("task command part contains a control character".to_string());
         }
         if i > 0 {
             out.push(' ');
@@ -293,17 +298,19 @@ fn xml_escape(s: &str) -> String {
 }
 
 /// systemd ExecStart: absolute-path token quoting per unit-file rules — quote
-/// when the value contains whitespace; inner quotes/newlines are refused.
+/// when the value contains whitespace; values containing inner quotes or
+/// newlines return Err (systemd cannot represent them in an ExecStart line,
+/// issue #85 — the old code passed such values through unquoted despite its
+/// own comment claiming refusal, corrupting the unit line).
 #[cfg(target_os = "linux")]
-fn shell_quote_exec(s: &str) -> String {
+fn shell_quote_exec(s: &str) -> Result<String, String> {
     if s.contains('"') || s.contains('\n') {
-        // Unrepresentable in an ExecStart line; callers reject configs early.
-        return s.to_string();
+        return Err(format!("value cannot be represented in ExecStart: {s:?}"));
     }
     if s.chars().any(|c| c.is_whitespace()) {
-        format!("\"{s}\"")
+        Ok(format!("\"{s}\""))
     } else {
-        s.to_string()
+        Ok(s.to_string())
     }
 }
 
@@ -327,6 +334,47 @@ mod tests {
         assert!(parse_time("abc").is_err());
         assert!(parse_time("3:0").is_err());
         assert!(parse_time("").is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn shell_quote_exec_quotes_spaces_and_refuses_unrepresentable_values() {
+        assert_eq!(
+            shell_quote_exec("/opt/my app/bin").unwrap(),
+            "\"/opt/my app/bin\""
+        );
+        assert_eq!(shell_quote_exec("plain").unwrap(), "plain");
+        assert!(shell_quote_exec("bad \"quote\"").is_err());
+        assert!(shell_quote_exec("new\nline").is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn systemd_unit_quotes_exe_with_spaces_and_propagates_errors() {
+        let mut inv = inv();
+        inv.exe = "/opt/Network Scanner/network-scanner".into();
+        let unit = systemd_service_unit(&inv).unwrap();
+        assert!(unit.contains("ExecStart=\"/opt/Network Scanner/network-scanner\""));
+        let mut bad = CompanionInvocation {
+            exe: "/usr/local/bin/network-scanner".into(),
+            args: vec!["--scan".into(), "a\"b".into()],
+        };
+        assert!(systemd_service_unit(&bad).is_err());
+    }
+
+    #[test]
+    fn task_command_line_quotes_spaced_paths_and_refuses_bad_parts() {
+        let mut inv = inv();
+        inv.exe = r"C:\Program Files\Scanner\app.exe".into();
+        inv.args = vec!["--scan".into(), "10.0.0.0/24".into()];
+        let line = task_command_line(&inv).unwrap();
+        assert_eq!(line, r#""C:\Program Files\Scanner\app.exe" "--scan" "10.0.0.0/24""#);
+        inv.exe = r#"C:\bad"part.exe"#.into();
+        assert!(task_command_line(&inv).is_err());
+        inv.exe = "C:\\ctrl\u{7}x.exe".into();
+        assert!(task_command_line(&inv).is_err());
+        inv.exe = String::new();
+        assert!(task_command_line(&inv).is_err());
     }
 
     #[test]
@@ -401,7 +449,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn systemd_units_shape() {
-        let svc = systemd_service_unit(&inv());
+        let svc = systemd_service_unit(&inv()).unwrap();
         assert!(svc.contains("[Service]"));
         assert!(svc.contains("Type=oneshot"));
         assert!(svc.contains("ExecStart=/usr/local/bin/network-scanner --scan 192.168.1.0/24 --ports 22,80,443"));
@@ -414,7 +462,7 @@ mod tests {
     #[test]
     fn systemd_space_paths_get_quoted() {
         let spaced = CompanionInvocation { exe: "/Applications/Network Scanner.app/Contents/MacOS/net".into(), args: vec![] };
-        let svc = systemd_service_unit(&spaced);
+        let svc = systemd_service_unit(&spaced).unwrap();
         assert!(svc.contains("ExecStart=\"/Applications/Network Scanner.app/Contents/MacOS/net\""));
     }
 

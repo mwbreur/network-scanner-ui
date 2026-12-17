@@ -217,17 +217,68 @@ pub fn fingerprint_host(
 // ---------------------------------------------------------------------------
 
 /// Encode an OID from dotted-decimal string to BER content bytes.
-pub fn encode_oid(oid: &str) -> Vec<u8> {
-    let parts: Vec<u64> = oid.split('.').map(|p| p.parse().unwrap_or(0)).collect();
+/// Why strict OID encoding refused an input (issue #83). Components must be
+/// non-empty pure-digit strings fitting u64; the first pair must obey X.690's
+/// 40*x + y rule (y < 40, result fits one byte). Errors replace silent wraps.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OidError {
+    Empty,
+    TooShort,
+    BadComponent(String),
+    FirstPairOverflow,
+}
+
+impl std::fmt::Display for OidError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OidError::Empty => write!(f, "OID is empty"),
+            OidError::TooShort => write!(f, "OID needs at least two components"),
+            OidError::BadComponent(c) => write!(f, "invalid OID component '{c}'"),
+            OidError::FirstPairOverflow => write!(f, "first OID pair exceeds the 40*x+y byte rule"),
+        }
+    }
+}
+
+impl std::error::Error for OidError {}
+
+/// Strict BER OID encoder. Every component is validated: pure decimal digits,
+/// fits u64, at least two components, and the X.690 head byte obeys 40*x + y
+/// with y < 40 and total <= 255. Huge components encode losslessly as
+/// multi-byte base-128 groups; malformed input returns Err instead of the old
+/// silent coerce-to-0 / debug-build overflow panic.
+pub fn encode_oid(oid: &str) -> Result<Vec<u8>, OidError> {
+    if oid.is_empty() {
+        return Err(OidError::Empty);
+    }
+    let raw_parts: Vec<&str> = oid.split('.').collect();
+    if raw_parts.len() < 2 {
+        return Err(OidError::TooShort);
+    }
+    let mut parts: Vec<u64> = Vec::with_capacity(raw_parts.len());
+    for raw in &raw_parts {
+        // Pure decimal digits only: rejects "", "abc", "+5", "-1" and anything
+        // beyond u64 instead of coercing garbage to 0.
+        if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(OidError::BadComponent(raw.to_string()));
+        }
+        match raw.parse::<u64>() {
+            Ok(v) => parts.push(v),
+            Err(_) => return Err(OidError::BadComponent(raw.to_string())),
+        }
+    }
     let mut out = Vec::new();
-    if parts.len() >= 2 {
-        out.push((parts[0] * 40 + parts[1]) as u8);
+    // X.690 base-128 head: 40*x + y with y < 40; anything wider than one byte
+    // is rejected rather than truncated by the old `as u8` cast.
+    if parts[1] >= 40 {
+        return Err(OidError::FirstPairOverflow);
     }
-    let mut buf: Vec<u64> = Vec::new();
+    let head = parts[0]
+        .checked_mul(40)
+        .and_then(|m| m.checked_add(parts[1]))
+        .filter(|&v| v <= 255)
+        .ok_or(OidError::FirstPairOverflow)?;
+    out.push(head as u8);
     for &v in parts.iter().skip(2) {
-        buf.push(v);
-    }
-    for v in buf {
         let mut chunk: Vec<u8> = vec![(v & 0x7f) as u8];
         let mut rest = v >> 7;
         while rest > 0 {
@@ -237,7 +288,7 @@ pub fn encode_oid(oid: &str) -> Vec<u8> {
         chunk.reverse();
         out.extend(chunk);
     }
-    out
+    Ok(out)
 }
 
 /// Wrap bytes in a BER tag-length-value with definite length.
@@ -262,13 +313,13 @@ pub fn ber_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
 }
 
 /// Build an SNMPv2c GetRequest for a single OID with community string.
-pub fn build_get_request(community: &str, oid: &str) -> Vec<u8> {
+pub fn build_get_request(community: &str, oid: &str) -> Result<Vec<u8>, OidError> {
     let version = ber_tlv(0x02, &[0x01]); // INTEGER 1 = v2c
     let community_tlv = ber_tlv(0x04, community.as_bytes()); // OCTET STRING
     let req_id = ber_tlv(0x02, &[0x01, 0x2A]); // request-id placeholder
     let no_error = ber_tlv(0x02, &[0x00]);
     let no_error_index = ber_tlv(0x02, &[0x00]);
-    let oid_tlv = ber_tlv(0x06, &encode_oid(oid));
+    let oid_tlv = ber_tlv(0x06, &encode_oid(oid)?);
     let null_tlv = ber_tlv(0x05, &[]);
     let varbind = ber_tlv(0x30, &[oid_tlv, null_tlv].concat());
     let varbind_list = ber_tlv(0x30, &[varbind].concat());
@@ -283,7 +334,7 @@ pub fn build_get_request(community: &str, oid: &str) -> Vec<u8> {
     .concat();
     // Full message envelope: SEQUENCE { GetRequest } — mirrors the response
     // layout parse_get_response expects.
-    ber_tlv(0x30, &ber_tlv(0xa0, &pdu))
+    Ok(ber_tlv(0x30, &ber_tlv(0xa0, &pdu)))
 }
 
 /// Parse a decoded varbind list: [(oid dotted string, octet-string value)].
@@ -439,7 +490,7 @@ pub async fn snmp_probe(
     // Connect filters responses to the requested host and makes recv() valid.
     sock.connect(target).await.ok()?;
     // Two sequential GETs keep the decoder trivial and stay read-only.
-    sock.send(&build_get_request(community, SYS_DESCR))
+    sock.send(&build_get_request(community, SYS_DESCR).ok()?)
         .await
         .ok()?;
     let mut buf = [0u8; 4096];
@@ -449,7 +500,7 @@ pub async fn snmp_probe(
         .ok()?;
     let first = parse_get_response(&buf[..resp]).into_iter().next();
 
-    sock.send(&build_get_request(community, SYS_NAME))
+    sock.send(&build_get_request(community, SYS_NAME).ok()?)
         .await
         .ok()?;
     let resp2 = tokio::time::timeout(timeout, sock.recv(&mut buf))
@@ -572,7 +623,7 @@ mod tests {
     #[test]
     fn oid_encoding_roundtrips_through_response_parser() {
         let oid = "1.3.6.1.2.1.1.1.0";
-        let req = build_get_request("public", oid);
+        let req = build_get_request("public", oid).unwrap();
         // Sanity: request is a well-formed ASN.1 envelope starting 0x30.
         assert_eq!(req[0], 0x30);
         assert!(
@@ -582,7 +633,7 @@ mod tests {
 
         // Build a synthetic GetResponse containing one varbind with an
         // OctetString value, then parse it back (fixture-driven, issue #12).
-        let oid_encoded = encode_oid(oid);
+        let oid_encoded = encode_oid(oid).unwrap();
         let varbind = ber_tlv(
             0x30,
             &[ber_tlv(0x06, &oid_encoded), ber_tlv(0x04, b"Linux router")].concat(),
@@ -605,10 +656,10 @@ mod tests {
     #[test]
     fn encode_oid_handles_multibyte_subidentifiers() {
         // 1.3.6.1.2.1.11 contains subidentifier 11 -> single byte 0x0b.
-        let encoded = encode_oid("1.3.6.1.2.1.11.3");
+        let encoded = encode_oid("1.3.6.1.2.1.11.3").unwrap();
         assert!(encoded.starts_with(&[0x2b])); // 1*40+3
         // Large subidentifier (128) must encode as 0x81 0x00.
-        let big = encode_oid("1.3.128");
+        let big = encode_oid("1.3.128").unwrap();
         assert!(big.contains(&0x81) && big.contains(&0x00));
     }
 
@@ -617,5 +668,37 @@ mod tests {
         assert!(parse_get_response(&[]).is_empty());
         assert!(parse_get_response(&[0x30, 0x00]).is_empty());
         assert!(parse_get_response(&[0xff; 16]).is_empty());
+    }
+
+    #[test]
+    fn encode_oid_refuses_huge_and_malformed_components() {
+        // Beyond u64 — previously parsed as 0 via unwrap_or and silently mangled.
+        assert!(matches!(
+            encode_oid("18446744073709551616.1.2"),
+            Err(OidError::BadComponent(_))
+        ));
+        assert!(matches!(encode_oid("abc.def"), Err(OidError::BadComponent(_))));
+        assert!(matches!(encode_oid("1..2"), Err(OidError::BadComponent(_))));
+        assert!(matches!(encode_oid(""), Err(OidError::Empty)));
+        assert!(matches!(encode_oid("5"), Err(OidError::TooShort)));
+    }
+
+    #[test]
+    fn encode_oid_enforces_first_pair_bounds() {
+        // X.690 head byte must satisfy 40*x + y <= 255 with y < 40.
+        assert_eq!(encode_oid("40.0"), Err(OidError::FirstPairOverflow)); // 1600 > 255
+        assert_eq!(encode_oid("2.40"), Err(OidError::FirstPairOverflow)); // y >= 40
+        assert_eq!(encode_oid("1.3").map(|v| v[0]), Ok(43)); // valid head unchanged
+    }
+
+    #[test]
+    fn encode_oid_handles_u64_max_subidentifier_without_wrap() {
+        let enc = encode_oid("1.3.18446744073709551615").unwrap();
+        assert_eq!(enc[0], 43);
+        assert!(
+            enc.len() >= 1 + 10,
+            "u64 max needs up to 10 base-128 bytes, got {}",
+            enc.len()
+        );
     }
 }
