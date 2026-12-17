@@ -1,7 +1,8 @@
 // TLS certificate inspection for port 443-style listeners.
-// Performs a real handshake with SNI set to the target IP (no verification —
-// we want the cert even if it's self-signed/expired) and reports subject,
-// validity window and days remaining.
+// Performs a real handshake WITHOUT an SNI extension for IP-literal targets
+// (RFC 6066 §3 forbids SNI names that are IP addresses) with no certificate
+// verification — we want the cert even if it's self-signed/expired — and
+// reports subject, validity window and conservatively rounded days remaining.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::TcpStream;
@@ -16,14 +17,28 @@ pub struct TlsInfo {
 }
 
 fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
 }
 
+/// Days until expiry with conservative rounding (issue #84): future offsets
+/// round UP so a cert dying mid-day alerts a day early instead of late;
+/// already-expired timestamps truncate toward zero. Pure math, unit-tested.
+fn days_remaining(not_after: i64, now: i64) -> i64 {
+    let diff = not_after.saturating_sub(now);
+    if diff >= 0 {
+        let q = diff / 86_400;
+        if diff % 86_400 != 0 { q + 1 } else { q }
+    } else {
+        diff / 86_400
+    }
+}
+
 /// Connect to `ip:port`, complete a TLS handshake with SNI = the dotted IP text,
-/// and summarise the peer certificate. None on any failure (refused/timeout/no TLS).
+/// without an SNI extension (IP literals must not carry SNI per RFC 6066 §3),
+/// and summarises the peer certificate. None on any failure (refused/timeout/no TLS).
 pub async fn inspect_cert(ip: std::net::Ipv4Addr, port: u16) -> Option<TlsInfo> {
     use rustls_pki_types::ServerName;
 
@@ -36,9 +51,9 @@ pub async fn inspect_cert(ip: std::net::Ipv4Addr, port: u16) -> Option<TlsInfo> 
     .ok()?
     .ok()?;
 
-    // IP literals are not valid SNI names; use the DNS variant of the dotted text
-    // so servers that route on SNI still answer.
-    let server_name = ServerName::try_from(ip.to_string()).ok()?;
+    // IP literals must NOT carry SNI (RFC 6066 §3): the IpAddress variant makes
+    // rustls omit the extension entirely instead of sending a bogus DNS name.
+    let server_name = ServerName::from(std::net::IpAddr::V4(ip));
     let config = rustls::ClientConfig::builder()
         .dangerous()
         .with_custom_certificate_verifier(std::sync::Arc::new(AcceptAny))
@@ -66,7 +81,7 @@ pub async fn inspect_cert(ip: std::net::Ipv4Addr, port: u16) -> Option<TlsInfo> 
         subject: render_subject(leaf.as_ref()),
         not_before,
         not_after,
-        days_remaining: (not_after - now) / 86400,
+        days_remaining: days_remaining(not_after, now),
     })
 }
 
@@ -411,5 +426,26 @@ mod tests {
     fn rejects_garbage() {
         assert!(parse_validity(&[0x30, 0x00]).is_none());
         assert!(parse_validity(b"not a cert").is_none());
+    }
+
+    #[test]
+    fn days_remaining_rounds_up_for_future_expiry() {
+        assert_eq!(days_remaining(86_400, 0), 1); // exact multiple stays exact
+        assert_eq!(days_remaining(43_200, 0), 1); // half a day reads as a full day
+        assert_eq!(days_remaining(86_401, 0), 2);
+        assert_eq!(days_remaining(0, 0), 0);
+    }
+
+    #[test]
+    fn days_remaining_truncates_toward_zero_when_expired() {
+        assert_eq!(days_remaining(-1, 0), 0); // just expired: still 0
+        assert_eq!(days_remaining(-86_399, 0), 0);
+        assert_eq!(days_remaining(-86_400, 0), -1);
+    }
+
+    #[test]
+    fn days_remaining_never_overflows_on_extremes() {
+        // Saturating difference: extreme inputs clamp instead of wrapping.
+        assert_eq!(days_remaining(i64::MAX, i64::MIN), i64::MAX / 86_400 + 1);
     }
 }
