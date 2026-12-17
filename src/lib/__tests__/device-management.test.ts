@@ -223,12 +223,15 @@ test("import validates strictly: bad version, bad shapes and poisoned entries ar
   };
   const report = parseIdentityImport(payload, {});
   assert.equal(report.ok, true);
-  // The dotted-MAC record passes shape validation (key check only enforces
-  // normalization for already-colon forms), so it imports as-is.
+  // Dotted MAC keys normalize to the canonical colon form before storage
+  // (issue #86) instead of importing under their raw spelling.
   assert.equal(report.importedRecords, 2);
   assert.equal(report.skippedRecords, 4);
   assert.equal(report.importedAnnotations, 1);
   assert.equal(report.registry["ip:10.0.0.1"].ips[0], "10.0.0.1");
+  assert.ok(report.registry["mac:00:1b:44:11:3a:b5"], "dotted key stored in canonical form");
+  assert.equal(report.registry["mac:001b.4411.3ab5"], undefined, "no raw-key duplicate");
+  assert.equal(report.registry["mac:00:1b:44:11:3a:b5"].evidence[0], "dot format");
   const ann = report.annotations["ip:10.0.0.1"];
   assert.equal(ann.displayName, "gateway");
   assert.equal(String(ann.notes).length, 500, "notes capped by sanitizeAnnotation");
@@ -240,6 +243,25 @@ test("import validates strictly: bad version, bad shapes and poisoned entries ar
   assert.equal(parseIdentityImport({ version: 1 }, {}).ok, false);
 });
 
+test("import merges MAC variants onto one canonical entry instead of duplicating", () => {
+  const existing = record("mac:00:1b:44:11:3a:b5", { evidence: ["existing"] });
+  const payload = {
+    version: IDENTITY_EXPORT_VERSION,
+    exportedAt: 12000,
+    registry: {
+      // Case- and separator-varied spelling of the SAME mac; inner key matches
+      // the raw export spelling, which the alias path accepts.
+      "mac:001B.4411.3AB5": { ...record("mac:001B.4411.3AB5"), key: "mac:001B.4411.3AB5", evidence: ["variant"] },
+    },
+    annotations: {},
+  };
+  const report = parseIdentityImport(payload, { "mac:00:1b:44:11:3a:b5": existing });
+  assert.equal(report.ok, true);
+  const macKeys = Object.keys(report.registry).filter((k) => k.startsWith("mac:"));
+  assert.equal(macKeys.length, 1, "no duplicate MAC entry created");
+  assert.equal(macKeys[0], "mac:00:1b:44:11:3a:b5");
+  assert.equal(report.registry[macKeys[0]].evidence[0], "variant");
+});
 test("import replaces same-key records but preserves untouched current ones", () => {
   const current: Record<string, DeviceRecord> = { "ip:10.0.0.9": record("ip:10.0.0.9", { ips: ["10.0.0.9", "10.0.0.8"] }) };
   const imported = record("ip:10.0.0.9", { ips: ["10.0.0.9"], evidence: ["from file"] });
