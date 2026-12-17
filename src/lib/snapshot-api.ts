@@ -2,6 +2,7 @@
 // fallback in the browser demo. Pure logic lives in ./snapshots.
 
 import { invoke } from "@tauri-apps/api/core";
+import { snapshotSummaryFromWire, snapshotFromWire, timelineFromWire } from "@/lib/wire";
 import { isTauri } from "@/lib/backend";
 import { demoLoadSnapshots, demoSaveSnapshot, demoLoadRetention, demoSaveRetention, computeTimelines, type Snapshot, type SnapshotSummary, type DeviceTimeline } from "@/lib/snapshots";
 
@@ -26,7 +27,7 @@ export type { Snapshot, SnapshotSummary, DeviceTimeline };
 export async function listSnapshots(): Promise<SnapshotSummary[]> {
   if (isTauri) {
     const rows = await invoke<any[]>("list_snapshots");
-    return rows.map((r) => ({ ...r, durationMs: r.duration_ms, hostCount: r.host_count }));
+    return rows.map(snapshotSummaryFromWire);
   }
   return demoLoadSnapshots().map(({ id, timestamp, subnet, status, hostCount, durationMs }) => ({
     id, timestamp, subnet, status, hostCount, durationMs,
@@ -36,7 +37,7 @@ export async function listSnapshots(): Promise<SnapshotSummary[]> {
 export async function loadSnapshot(id: string): Promise<Snapshot> {
   if (isTauri) {
     const s = await invoke<any>("load_snapshot", { id });
-    return { ...s, durationMs: s.duration_ms, hostCount: s.host_count };
+    return snapshotFromWire(s);
   }
   const found = demoLoadSnapshots().find((s) => s.id === id);
   if (!found) throw new Error(`Snapshot '${id}' not found`);
@@ -83,7 +84,7 @@ export async function setRetention(n: number): Promise<number> {
 export async function deviceTimelines(): Promise<DeviceTimeline[]> {
   if (isTauri) {
     const rows = await invoke<any[]>("snapshot_device_timelines");
-    return rows.map((r) => ({ ip: r.ip, firstSeen: r.first_seen, lastSeen: r.last_seen, appearances: r.appearances }));
+    return rows.map(timelineFromWire);
   }
   const snaps = demoLoadSnapshots().sort((a, b) => a.timestamp - b.timestamp);
   return computeTimelines(snaps);
