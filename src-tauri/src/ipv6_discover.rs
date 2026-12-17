@@ -74,7 +74,10 @@ pub(crate) fn build_prefix(addr: Ipv6Addr, len: u8, iface: Option<String>) -> Di
         scope: crate::ipv6::classify_prefix(network).to_string(),
         interface: iface,
         total_addrs: 1u128
-            .checked_shl((128 - u32::from(len)).min(127))
+            // saturating_sub so lengths above 128 clamp to /128 semantics
+            // instead of underflowing the subtraction (panics in debug
+            // builds, issue #82).
+            .checked_shl(128u32.saturating_sub(u32::from(len)).min(127))
             .unwrap_or(u128::MAX),
     }
 }
@@ -218,5 +221,15 @@ mod tests {
         // Too-short buffers are refused instead of reading past the end.
         assert!(decode_sockaddr_fields(&buf[..23]).is_none());
         assert!(decode_sockaddr_fields(&[]).is_none());
+    }
+
+    #[test]
+    fn build_prefix_clamps_lengths_above_128_without_overflow() {
+        // Issue #82: out-of-range lengths must clamp to /128 semantics and
+        // never wrap or panic the address-count shift.
+        let clamped = build_prefix("fd00::abcd".parse().unwrap(), 200, None);
+        assert_eq!(clamped.total_addrs, 1);
+        let full = build_prefix("fd00::abcd".parse().unwrap(), 128, None);
+        assert_eq!(full.total_addrs, 1);
     }
 }

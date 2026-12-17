@@ -55,9 +55,12 @@ pub fn parse_prefix(raw: &str) -> Result<(Ipv6Addr, u8), String> {
 ///
 /// The shift amount is the number of *host* bits (`128 - len`); shifting by
 /// that count and inverting yields the network mask as a u128. Guarded with
-/// checked arithmetic so degenerate lengths clamp instead of underflowing.
+/// saturating arithmetic so degenerate lengths clamp instead of underflowing
+/// (issue #82).
 pub(crate) fn mask_addr(addr: u128, len: u8) -> u128 {
-    let host_bits = (128u32 - u32::from(len)).min(127);
+    // Issue #82: plain subtraction underflows (and panics in debug builds)
+    // when len exceeds 128; saturating_sub clamps such lengths to /128.
+    let host_bits = 128u32.saturating_sub(u32::from(len)).min(127);
     // Shift LEFT so the mask keeps the high (network) bits and zeroes host bits.
     let mask = u128::MAX << host_bits;
     addr & mask
@@ -87,7 +90,10 @@ pub fn classify_prefix(addr: Ipv6Addr) -> &'static str {
 /// own address; wider prefixes yield the first MAX_PREFIX_ADDRS hosts (host
 /// bits 0..cap). Addresses are normalized into the low 64 bits like EUI-64.
 pub fn enumerate_prefix(addr: Ipv6Addr, len: u8) -> Vec<Ipv6Addr> {
-    let cap = (1u128 << (128 - len).min(64)).min(MAX_PREFIX_ADDRS as u128);
+    // saturating_sub keeps out-of-range lengths (issue #82) from underflowing
+    // the subtraction; they clamp to single-address enumeration like /128.
+    let cap = (1u128 << 128u32.saturating_sub(u32::from(len)).min(64))
+        .min(MAX_PREFIX_ADDRS as u128);
     // Normalize: mask off host bits so enumeration always starts at the
     // network address ("fd00::1/64" scans fd00:: first, not fd00::1).
     // The shift must use wrapping arithmetic: /64 means shifting by 64, and
@@ -414,6 +420,26 @@ mod tests {
         // The cap walks host bits 0..511, so the last address is fd00::1ff.
         let last = addrs[MAX_PREFIX_ADDRS - 1];
         assert_eq!(last.to_string(), "fd00::1ff");
+    }
+
+    #[test]
+    fn mask_helpers_handle_boundaries_and_out_of_range_lengths() {
+        // Issue #82 boundary behaviour; pure math, runs on any host OS.
+        let addr = "ffff::".parse().unwrap();
+        let u = u128::from(addr);
+        // /128 boundary keeps every bit.
+        assert_eq!(mask_addr(u, 128), u);
+        // /1 keeps only the most significant bit (ffff:: sets it).
+        assert_eq!(mask_addr(u, 1), 1u128 << 127);
+        // Lengths above 128 clamp to /128 instead of panicking the subtraction
+        // in debug builds or wrapping to garbage masks in release.
+        assert_eq!(mask_addr(u, 129), u);
+        assert_eq!(mask_addr(u, 255), u);
+        // Enumeration clamps identically: /129 yields just the address itself.
+        assert_eq!(enumerate_prefix(addr, 129), vec![addr]);
+        assert_eq!(sample_range(addr, 200), (addr.to_string(), addr.to_string()));
+        // In-range sanity: /126 enumerates exactly four hosts.
+        assert_eq!(enumerate_prefix("fd00::".parse().unwrap(), 126).len(), 4);
     }
 
     #[test]
