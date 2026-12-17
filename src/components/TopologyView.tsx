@@ -7,6 +7,7 @@
 
 import { useMemo, useRef, useState, useCallback } from "react";
 import { buildTopology, filterHosts, type DeviceRole } from "@/lib/topology";
+import { isClickGesture } from "@/lib/gesture";
 import { cn } from "@/lib/utils";
 import type { HostState } from "@/types";
 
@@ -49,6 +50,8 @@ export default function TopologyView({ hosts, localIp, selectedIp, onSelectHost 
   // viewBox = [x, y, w, h]; start fitted to content width.
   const [view, setView] = useState<[number, number, number, number]>([0, 0, 1200, 700]);
   const dragRef = useRef<{ startX: number; startY: number; origView: [number, number, number, number] } | null>(null);
+  /** Set while a pan exceeds the click threshold; cleared on pointer-down (#94). */
+  const gestureMovedRef = useRef(false);
   const svgRef = useRef<SVGSVGElement>(null);
 
   const filtered = useMemo(
@@ -77,18 +80,27 @@ export default function TopologyView({ hosts, localIp, selectedIp, onSelectHost 
 
   const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     dragRef.current = { startX: e.clientX, startY: e.clientY, origView: view };
+    gestureMovedRef.current = false;
     // Capture on the SVG root so drags keep tracking even over child nodes.
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
   const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const d = dragRef.current;
     if (!d || !svgRef.current) return;
+    // Issue #94: travel beyond the threshold marks the gesture as a pan, which
+    // suppresses node activation on the following pointer-up/click.
+    if (!isClickGesture(e.clientX - d.startX, e.clientY - d.startY)) gestureMovedRef.current = true;
     const rect = svgRef.current.getBoundingClientRect();
     const dx = ((e.clientX - d.startX) / rect.width) * d.origView[2];
     const dy = ((e.clientY - d.startY) / rect.height) * d.origView[3];
     setView([d.origView[0] - dx, d.origView[1] - dy, d.origView[2], d.origView[3]]);
   };
-  const onPointerUp = () => { dragRef.current = null; };
+  const onPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    // Release the capture so a below-threshold pointer-up delivers its click
+    // to the node element instead of being swallowed by the SVG root.
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    dragRef.current = null;
+  };
 
   const nodeByKey = useMemo(() => {
     const map = new Map<string, HostState>();
@@ -99,6 +111,13 @@ export default function TopologyView({ hosts, localIp, selectedIp, onSelectHost 
   const activate = (ip: string) => {
     const h = nodeByKey.get(ip);
     if (h) onSelectHost(h);
+  };
+
+  /** Node activation gated by the drag-vs-click gesture rule (#94). Keyboard
+   * activation still calls activate() directly - it is never a drag. */
+  const nodeActivate = (ip: string) => {
+    if (gestureMovedRef.current) return;
+    activate(ip);
   };
 
   return (
@@ -152,7 +171,7 @@ export default function TopologyView({ hosts, localIp, selectedIp, onSelectHost 
                 {s.nodes.map(n => (
                   <li key={n.ip}>
                     <button
-                      onClick={() => activate(n.ip)}
+                      onClick={() => nodeActivate(n.ip)}
                       className={cn("flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm hover:bg-accent",
                         selectedIp === n.ip && "bg-accent")}
                     >
@@ -207,7 +226,7 @@ export default function TopologyView({ hosts, localIp, selectedIp, onSelectHost 
                   role="button"
                   aria-label={`${n.ip}, ${n.role} (inferred), status ${n.status}`}
                   className="cursor-pointer focus:outline-none [&:focus-visible>circle:first-child]:stroke-primary"
-                  onClick={() => activate(n.ip)}
+                  onClick={() => nodeActivate(n.ip)}
                   onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(n.ip); } }}
                 >
                   <circle r={14} fill={ROLE_COLORS[n.role]} opacity={n.status === "removed" ? 0.35 : 0.9}
