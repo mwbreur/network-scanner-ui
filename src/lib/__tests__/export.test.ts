@@ -2,7 +2,7 @@
 // and HTML escaping of untrusted device names/banners.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { csvEscape, escapeHtml } from "../export";
+import { csvEscape, escapeHtml, isoStamp } from "../export";
 
 test("csvEscape neutralizes spreadsheet formula prefixes", () => {
   assert.equal(csvEscape("plain"), "plain");
@@ -27,4 +27,12 @@ test("escapeHtml covers the full injection surface", () => {
   );
   assert.equal(escapeHtml("a&b"), "a&amp;b");
   assert.equal(escapeHtml("plain text"), "plain text");
+});
+
+test("CSV last_seen guards invalid timestamps instead of throwing (issue #89)", () => {
+  assert.equal(isoStamp(1700000000000), new Date(1700000000000).toISOString());
+  assert.equal(isoStamp(Number.NaN), "");
+  assert.equal(isoStamp(Number.POSITIVE_INFINITY), "");
+  // Finite but beyond the Date range would make toISOString throw; guarded.
+  assert.equal(isoStamp(1e16), "");
 });
