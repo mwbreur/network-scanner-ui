@@ -7,12 +7,22 @@
 // length a link-local prefix can have on a LAN). Loopback, unspecified and
 // multicast addresses are excluded; results are deduplicated by
 // (prefix, interface) in ipv6_discover.
+//
+// Issue #80: struct sockaddr field ordering differs between Unix dialects
+// (Darwin leads with sa_len; NetBSD leads with sa_family). The sa_family byte
+// is therefore read through the documented SA_FAMILY_OFFSET constant from
+// ipv6_discover instead of a hard-coded struct layout, and the sockaddr_in6
+// view below documents its platform assumption explicitly: sin6_addr sits at
+// byte offset 8 in every dialect because len/family/port/flowinfo occupy the
+// leading eight bytes regardless of their internal order.
 
 use std::ffi::CString;
 use std::net::Ipv6Addr;
 
 use crate::ipv6::DiscoveredPrefix;
-use crate::ipv6_discover::{build_prefix, dedupe_by_interface, prefix_len_from_mask};
+use crate::ipv6_discover::{
+    build_prefix, dedupe_by_interface, family_at, prefix_len_from_mask, SA_FAMILY_OFFSET,
+};
 
 const AF_INET6: u16 = 30; // Darwin/BSD socket family for IPv6
 
@@ -20,20 +30,18 @@ const AF_INET6: u16 = 30; // Darwin/BSD socket family for IPv6
 struct IfAddrs {
     ifa_next: *mut IfAddrs,
     ifa_name: *const std::os::raw::c_char,
-    ifa_addr: *const SockAddr,
-    ifa_netmask: *const SockAddr,
-    ifa_dstaddr: *const SockAddr,
+    // Generic sockaddr storage; the dialect-specific views below decide how
+    // the bytes are interpreted (issue #80).
+    ifa_addr: *const std::os::raw::c_void,
+    ifa_netmask: *const std::os::raw::c_void,
+    ifa_dstaddr: *const std::os::raw::c_void,
     ifa_data: *mut std::os::raw::c_void,
 }
 
-#[repr(C)]
-struct SockAddr {
-    sa_len: u8,
-    sa_family: u8,
-    // Padding-free view: port/flowinfo/addr only meaningful for AF_INET6.
-    _rest: [u8; 30],
-}
-
+/// Platform-gated sockaddr_in6 view (issue #80). The Darwin header orders the
+/// fields as written here; other BSD dialects may permute the two leading
+/// single-byte fields, but sin6_addr stays at byte offset 8 either way, so
+/// address decoding below never depends on the len/family ordering.
 #[repr(C)]
 struct SockAddrIn6 {
     sin6_len: u8,
@@ -76,15 +84,14 @@ pub fn discover() -> Vec<DiscoveredPrefix> {
         // SAFETY: node is a live ifaddrs entry for as long as the chain walk.
         let entry = unsafe { &*node };
         if entry.ifa_addr.is_null() || entry.ifa_name.is_null() {
-            cur = if entry.ifa_next.is_null() {
-                None
-            } else {
-                Some(entry.ifa_next)
-            };
+            cur = next_or_null(entry.ifa_next);
             continue;
         }
-        let family = unsafe { (*entry.ifa_addr).sa_family };
-        if family as u16 == AF_INET6 {
+        // SAFETY: ifa_addr points at live sockaddr storage; read the family
+        // byte through the platform offset rather than assuming one dialect's
+        // struct ordering (issue #80). Two bytes cover every known layout.
+        let raw = unsafe { std::slice::from_raw_parts(entry.ifa_addr.cast::<u8>(), 2) };
+        if family_at(raw, SA_FAMILY_OFFSET).is_some_and(|f| f as u16 == AF_INET6) {
             let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }
                 .to_string_lossy()
                 .into_owned();
@@ -102,25 +109,27 @@ pub fn discover() -> Vec<DiscoveredPrefix> {
                 }
             }
         }
-        cur = if entry.ifa_next.is_null() {
-            None
-        } else {
-            Some(entry.ifa_next)
-        };
+        cur = next_or_null(entry.ifa_next);
     }
     // SAFETY: reclaim the chain exactly once after the walk finished.
     unsafe { freeifaddrs(list) };
     dedupe_by_interface(found)
 }
 
+/// Advance the ifaddrs chain walk (null terminator ends the loop).
+fn next_or_null(next: *mut IfAddrs) -> Option<*mut IfAddrs> {
+    if next.is_null() { None } else { Some(next) }
+}
+
 /// Derive a prefix length from an ifa_netmask entry, if present and valid.
-fn netmask_prefix_len(netmask: *const SockAddr) -> Option<u8> {
+fn netmask_prefix_len(netmask: *const std::os::raw::c_void) -> Option<u8> {
     if netmask.is_null() {
         return None;
     }
-    // SAFETY: caller guarantees a sockaddr; family byte decides readability.
-    let sa = unsafe { &*netmask };
-    if sa.sa_family as u16 != AF_INET6 {
+    // SAFETY: caller guarantees sockaddr storage; family byte read at the
+    // platform-dialect offset (issue #80), two bytes suffice for any layout.
+    let raw = unsafe { std::slice::from_raw_parts(netmask.cast::<u8>(), 2) };
+    if family_at(raw, SA_FAMILY_OFFSET).map(u16::from) != Some(AF_INET6) {
         return None;
     }
     // SAFETY: family-checked sockaddr_in6 for the mask bytes.
