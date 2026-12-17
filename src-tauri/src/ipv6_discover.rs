@@ -6,10 +6,37 @@
 // building a DiscoveredPrefix from an address/length, turning a subnet mask
 // into a prefix length, and deduplicating results — lives here so it can be
 // unit-tested on any host OS.
+//
+// Issue #80: the per-dialect sa_family offset helper below lives here so its
+// math is unit-tested on Linux even though only the macOS/BSD backend
+// consumes it.
 
 use std::net::Ipv6Addr;
 
 use crate::ipv6::DiscoveredPrefix;
+
+// --- Cross-dialect sockaddr decoding helpers (issue #80) ------------------
+
+/// Byte offset of the `sa_family` field within a POSIX `struct sockaddr`,
+/// resolved per dialect (issue #80): Darwin and iOS lead with `sa_len`
+/// (family at byte 1); every other supported dialect (Linux, NetBSD, OpenBSD,
+/// FreeBSD, Windows) puts the family first at byte 0. Backends read the
+/// family through [`family_at`] plus this constant instead of hard-coding
+/// one dialect's struct ordering.
+#[allow(dead_code)] // consumed by the BSD backend (issue #80)
+pub(crate) const SA_FAMILY_OFFSET: usize = if cfg!(any(target_os = "macos", target_os = "ios")) {
+    1
+} else {
+    0
+};
+
+/// Read the socket-family byte from raw sockaddr storage at the given
+/// offset. Returns None when the buffer is too short to contain it, so a
+/// truncated/corrupt entry decodes to "skip" instead of reading garbage.
+#[allow(dead_code)] // consumed by the BSD backend (issue #80)
+pub(crate) fn family_at(raw: &[u8], offset: usize) -> Option<u8> {
+    raw.get(offset).copied()
+}
 
 /// Build the normalized `DiscoveredPrefix` for one interface address.
 /// Host bits are masked off, the sample range honours MAX_PREFIX_ADDRS and
@@ -134,5 +161,24 @@ mod tests {
         let out = dedupe_by_interface(vec![a.clone(), dup, other.clone()]);
         assert_eq!(out.len(), 2);
         assert!(out.contains(&a) && out.contains(&other));
+    }
+
+    #[test]
+    fn family_offset_follows_the_platform_dialect() {
+        // Issue #80: Darwin/iOS lead with sa_len; family-first dialects
+        // (incl. this Linux test host) put it at byte 0.
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        assert_eq!(SA_FAMILY_OFFSET, 1);
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        assert_eq!(SA_FAMILY_OFFSET, 0);
+    }
+
+    #[test]
+    fn family_at_reads_the_byte_or_refuses_short_buffers() {
+        let raw = [0u8, 0x1e, 0x02]; // e.g. family byte 30 at offset 1
+        assert_eq!(family_at(&raw, 1), Some(0x1e));
+        assert_eq!(family_at(&raw, 0), Some(0u8));
+        assert_eq!(family_at(&[], 0), None);
+        assert_eq!(family_at(&[0x01], 1), None); // offset past buffer end
     }
 }
