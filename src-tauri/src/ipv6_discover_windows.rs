@@ -5,6 +5,10 @@
 // parsing needed). Retains the adapter FriendlyName for link-local scoping.
 // Uses the standard two-call buffer dance: a first call reporting
 // ERROR_BUFFER_OVERFLOW states the required size, then the real query runs.
+//
+// Issue #81: every sockaddr field read routes through the alignment-free
+// slice decoder in ipv6_discover, so no unaligned reference is ever formed
+// and the decode math is unit-testable on Linux too.
 
 use std::net::Ipv6Addr;
 
@@ -16,7 +20,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 use windows_sys::Win32::Networking::WinSock::AF_INET6;
 
 use crate::ipv6::DiscoveredPrefix;
-use crate::ipv6_discover::{build_prefix, dedupe_by_interface};
+use crate::ipv6_discover::{build_prefix, dedupe_by_interface, decode_sockaddr_fields};
 
 /// Read a NUL-terminated wide string (PWSTR) into an owned String.
 fn wide_to_string(ptr: *const u16) -> String {
@@ -37,26 +41,26 @@ fn wide_to_string(ptr: *const u16) -> String {
     }
 }
 
-/// Interpret a SOCKADDR pointed at by SOCKET_ADDRESS.lpSockaddr. The
-/// sockaddr layout is fixed: family (u16 LE), port (u16 BE), flowinfo
-/// (u32 BE), 16 big-endian address bytes, scope id. Only AF_INET6 entries
-/// are decoded as sockaddr_in6.
+/// Interpret a SOCKADDR pointed at by SOCKET_ADDRESS.lpSockaddr. The raw
+/// pointer is first borrowed into a bounded byte slice and all field reads
+/// happen inside the pure, memcpy-based decoder (issue #81) — no interior
+/// field references, hence no unaligned-read UB class. Layout: family
+/// (u16 LE) at bytes 0..2, port (u16 BE) + flowinfo (u32 BE) in between,
+/// 16 big-endian address bytes at 8..24, scope id after. Only AF_INET6
+/// entries are decoded as sockaddr_in6.
 fn inet_family_and_v6(sockaddr: *const u8) -> Option<(u16, Ipv6Addr)> {
     if sockaddr.is_null() {
         return None;
     }
-    // SAFETY: callers pass a live sockaddr of at least 24 bytes.
-    let (family, addr) = unsafe {
-        let family = u16::from_le_bytes([*sockaddr, *sockaddr.add(1)]);
-        if family != AF_INET6 as u16 {
-            return Some((family, Ipv6Addr::UNSPECIFIED));
-        }
-        // sin6_addr starts after len(1)+family(1)+port(2)+flowinfo(4) = 8.
-        let mut addr = [0u8; 16];
-        addr.copy_from_slice(std::slice::from_raw_parts(sockaddr.add(8), 16));
-        (family, Ipv6Addr::from(addr))
-    };
-    Some((family, addr))
+    // SAFETY: callers pass a live sockaddr of at least 24 bytes; the slice
+    // borrow covers exactly that range and decoding copies bytes without
+    // forming references to interior (possibly unaligned) fields.
+    let buf = unsafe { std::slice::from_raw_parts(sockaddr, 24) };
+    let (family, addr) = decode_sockaddr_fields(&buf)?;
+    if family != AF_INET6 as u16 {
+        return Some((family, Ipv6Addr::UNSPECIFIED));
+    }
+    Some((family, Ipv6Addr::from(addr)))
 }
 
 pub fn discover() -> Vec<DiscoveredPrefix> {
