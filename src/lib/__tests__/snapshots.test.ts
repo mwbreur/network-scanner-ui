@@ -244,3 +244,35 @@ test("loadSchedules drops corrupted entries instead of passing them through (#78
     assert.equal(schedules[1].weekday, 1); // 99 wraps into 0..6
   });
 });
+
+// --- computeNextRun bounds (issue #95 acceptance: bounded, never chases) ---
+
+const sched = (over: Partial<Schedule> = {}): Schedule => ({
+  id: "s", name: "n", frequency: "daily", time: "12:00", paused: false, ...over,
+});
+
+test("paused schedules and malformed times yield no next run", () => {
+  assert.equal(computeNextRun(sched({ paused: true }), Date.now()), null);
+  assert.equal(computeNextRun(sched({ time: "bogus" }), Date.now()), null);
+  assert.equal(computeNextRun(sched({ time: "24:00" }), Date.now()), null);
+  assert.equal(computeNextRun(sched({ time: "12:60" }), Date.now()), null);
+});
+
+test("a slot exactly at 'after' advances to the next day - strictly after", () => {
+  const noon = new Date(2026, 11, 17, 12, 0, 0).getTime();
+  assert.equal(computeNextRun(sched(), noon), new Date(2026, 11, 18, 12, 0, 0).getTime());
+});
+
+test("missed runs do not catch up: one scan per wake, next day's slot", () => {
+  const afterWake = new Date(2026, 11, 17, 18, 30, 0).getTime(); // today's 12:00 passed
+  assert.equal(computeNextRun(sched(), afterWake), new Date(2026, 11, 18, 12, 0, 0).getTime());
+});
+
+test("weekly with corrupted weekday still terminates on a valid target day", () => {
+  const after = new Date(2026, 11, 17, 9, 0, 0).getTime();
+  const w99 = computeNextRun(sched({ frequency: "weekly", time: "08:00", weekday: 99 }), after);
+  assert.ok(w99 !== null && new Date(w99).getDay() === ((99 % 7 + 7) % 7));
+  assert.ok(w99! > after);
+  const wNeg = computeNextRun(sched({ frequency: "weekly", time: "08:00", weekday: -3 }), after);
+  assert.ok(wNeg !== null && new Date(wNeg).getDay() === ((-3 % 7 + 7) % 7));
+});
