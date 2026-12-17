@@ -73,6 +73,13 @@ fn parse_cidr(raw: &str) -> Result<(Ipv4Addr, u8), String> {
     let (base, mask) = raw
         .split_once('/')
         .ok_or_else(|| format!("Target '{raw}' must be CIDR notation like 192.168.1.0/24"))?;
+    // Canonical digits only (#112): Rust's u8 parsing would otherwise accept
+    // signed ("+24") and leading-zero ("024") prefixes (and the later trim()
+    // would even accept padded whitespace). Reject non-canonical masks so the
+    // backend and the frontend demo-target validator share one acceptance class.
+    if !mask.chars().all(|c| c.is_ascii_digit()) || mask.len() > 2 {
+        return Err(format!("'{}' is not a valid CIDR prefix in '{raw}'", mask));
+    }
     let ip: Ipv4Addr = base
         .trim()
         .parse()
