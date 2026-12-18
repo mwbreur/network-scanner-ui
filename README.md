@@ -49,6 +49,9 @@ Use the native desktop build for real network discovery. Desktop scan results an
 - Scan selected prefixes with a hard cap of 512 enumerated addresses per prefix.
 - Handle link-local addresses with the selected interface scope and perform IPv6 reverse-DNS lookups.
 - IPv6 probing runs with bounded parallel probes; stopping a scan cancels in-flight work and returns the partial results gathered so far (#68).
+- Stopping a scan halts the WHOLE pipeline (#117): remaining IPv6 prefix sweeps and post-scan
+  multicast discovery are skipped, and the partial result is still recorded as "cancelled"
+  so the inventory baseline stays intact.
 
 **Passive discovery**
 - Read-only mDNS and SSDP listeners surface local devices that do not answer TCP probes (#46).
@@ -227,6 +230,10 @@ For Rust-side changes, also run the Rust tests from src-tauri:
 cd src-tauri
 cargo test
 ```
+
+The CI pipeline executes this Rust suite on Windows and macOS runners as well (#118),
+so platform-specific adapter enumeration and scheduling code is verified by running,
+not merely compiled.
 
 ## License
 

@@ -23,7 +23,7 @@ jobs:
         run: npm test
 
   rust-platform-check:
-    name: Rust compile check (${{ matrix.os }})
+    name: Rust check & tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -40,6 +40,10 @@ jobs:
       # (GetAdaptersAddresses on Windows, getifaddrs on macOS) builds.
       - name: Cargo check
         run: cargo check --locked --manifest-path src-tauri/Cargo.toml
+      # Issue #118: execute the full Rust suite here too — platform-gated
+      # adapter enumeration is exercised by execution, not just compiled.
+      - name: Cargo tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
   rust:
     name: Rust tests
