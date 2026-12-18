@@ -38,7 +38,7 @@ Use the native desktop build for real network discovery. Desktop scan results an
 ### Network discovery
 
 **IPv4**
-- Scan one or more IPv4 CIDR targets. Profiles support prefixes from /16 through /30, with a maximum of 4,096 target addresses per profile.
+- Scan one or more IPv4 CIDR targets. Prefix lengths /16 through /30 are accepted, with a combined maximum of 4,096 target addresses per profile (so a single /16 is rejected by the cap; the largest single CIDR that fits is /20).
 - Probe up to 256 unique TCP ports using bounded host concurrency.
 - Configure connection timeouts from 50 ms to 10 seconds and tune concurrency within the backend's safety limit.
 - Stream scan progress to the interface and stop an active IPv4 scan.
