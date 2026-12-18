@@ -8,6 +8,9 @@ import {
   planScheduleTick,
   slotKeyOf,
   loadSchedules,
+  saveSchedules,
+  demoSaveSnapshot,
+  demoSaveRetention,
   type ScheduleRunLedger,
   type Schedule,
   type Snapshot,
@@ -275,4 +278,62 @@ test("weekly with corrupted weekday still terminates on a valid target day", () 
   assert.ok(w99! > after);
   const wNeg = computeNextRun(sched({ frequency: "weekly", time: "08:00", weekday: -3 }), after);
   assert.ok(wNeg !== null && new Date(wNeg).getDay() === ((-3 % 7 + 7) % 7));
+});
+
+// ---- issue #124: snapshot scheduler hardening ----
+
+test("isDueNow sanitizes a corrupted weekday instead of never being due (#124)", () => {
+  // weekday 8 wraps to 1 (Monday) exactly like computeNextRun does.
+  const sched: Schedule = { id: "x", name: "w", frequency: "weekly", time: "03:00", weekday: 8, paused: false };
+  const monday = new Date(2026, 11, 14, 3, 0, 30).getTime(); // a Monday, inside the window
+  assert.ok(isDueNow(sched, monday));
+  const tuesday = new Date(2026, 11, 15, 3, 0, 30).getTime();
+  assert.ok(!isDueNow(sched, tuesday));
+});
+
+test("computeTimelines is order-independent: newest-first input matches oldest-first (#124)", () => {
+  const s1 = snap("s1", 100, ["192.168.1.1", "192.168.1.2"]);
+  const s2 = snap("s2", 200, ["192.168.1.2", "192.168.1.3"]);
+  const s3 = snap("s3", 300, ["192.168.1.1"]);
+  const oldestFirst = computeTimelines([s1, s2, s3]);
+  const newestFirst = computeTimelines([s3, s2, s1]); // demo storage unshifts newest-first
+  assert.deepEqual(newestFirst, oldestFirst);
+  const byIp = Object.fromEntries(newestFirst.map((t) => [t.ip, t]));
+  assert.equal(byIp["192.168.1.1"].firstSeen, 100);
+  assert.equal(byIp["192.168.1.1"].lastSeen, 300);
+});
+
+test("a schedule deleted while queued or done is pruned from the ledger (#124)", () => {
+  const sched: Schedule = { id: "x", name: "d", frequency: "daily", time: "03:00", paused: false };
+  const slot = new Date(2026, 11, 12, 3, 0).getTime();
+  const ledger: ScheduleRunLedger = { done: { stale: "old" }, queued: {} };
+  planScheduleTick([sched], slot + 10_000, ledger, true); // queue x
+  assert.ok(ledger.queued["x"] !== undefined);
+  planScheduleTick([], slot + 10_000, ledger, true); // schedule deleted
+  assert.equal(ledger.queued["x"], undefined);
+  assert.equal(ledger.done["stale"], undefined);
+});
+
+function withThrowingStorage(fn: () => void): void {
+  (globalThis as any).localStorage = {
+    getItem: (_k: string) => null,
+    setItem: () => {
+      throw new Error("quota exceeded");
+    },
+  };
+  try {
+    fn();
+  } finally {
+    delete (globalThis as any).localStorage;
+  }
+}
+
+test("storage writes swallow quota errors instead of throwing (#124)", () => {
+  const s: Schedule = { id: "x", name: "d", frequency: "daily", time: "03:00", paused: false };
+  withThrowingStorage(() => {
+    // Any throw escapes withThrowingStorage and fails this test.
+    saveSchedules([s]);
+    demoSaveSnapshot(snap("s", 100, ["192.168.1.1"]));
+    demoSaveRetention(10);
+  });
 });
