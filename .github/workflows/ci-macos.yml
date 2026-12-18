@@ -1,4 +1,4 @@
-name: CI (macOS compile)
+name: CI (macOS check & tests)
 
 on:
   push:
@@ -12,7 +12,7 @@ on:
 # cancelled/retried without blocking Windows/Linux signals.
 jobs:
   rust-macos-check:
-    name: Rust compile check (macos-latest)
+    name: Rust check & tests (macos-latest)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,7 +20,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      # Compile-check only: proves the platform-gated IPv6 discovery code
-      # (getifaddrs on macOS) builds.
-      - name: Cargo check
-        run: cargo check --locked --manifest-path src-tauri/Cargo.toml
+     # Compile-check only: proves the platform-gated IPv6 discovery code
+     # (getifaddrs on macOS) builds.
+     - name: Cargo check
+       run: cargo check --locked --manifest-path src-tauri/Cargo.toml
+      # Issue #118: run the Rust test suite on macOS runners as well, so
+      # platform behaviour is verified by execution, not just compilation.
+      - name: Cargo tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml

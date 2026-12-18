@@ -23,7 +23,7 @@ jobs:
         run: npm test
 
   rust-platform-check:
-    name: Rust compile check (${{ matrix.os }})
+    name: Rust check & tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -36,10 +36,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      # Compile-check only: proves the platform-gated IPv6 discovery code
-      # (GetAdaptersAddresses on Windows, getifaddrs on macOS) builds.
-      - name: Cargo check
-        run: cargo check --locked --manifest-path src-tauri/Cargo.toml
+     # Compile-check only: proves the platform-gated IPv6 discovery code
+     # (GetAdaptersAddresses on Windows, getifaddrs on macOS) builds.
+     - name: Cargo check
+       run: cargo check --locked --manifest-path src-tauri/Cargo.toml
+      # Issue #118: execute the full Rust suite on Windows too — platform-specific
+      # adapter enumeration and scheduler generation are exercised, not merely
+      # compiled. Results publish per-platform for this matrix job.
+      - name: Cargo tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
   rust:
     name: Rust tests

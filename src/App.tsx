@@ -21,6 +21,8 @@ import { cn, parseSubnet, sameHostInfo } from "@/lib/utils";
 import { usePanelWidth } from "@/lib/usePanelWidth";
 import { persistScanOutcome } from "@/lib/scan-outcome";
 import { enrichEvidence } from "@/lib/device-management";
+// Issue #117: pure stop-policy predicates shared with the regression tests.
+import { planRemainingPrefixes, stageAllowed, continuePrefixLoop } from "@/lib/scan-stop";
 import {
   buildInventory,
   reconcileRegistry,
@@ -255,8 +257,13 @@ function App() {
       // IPv6 (issue #14): sweep each explicitly selected v6 prefix and merge the
       // hosts into the same result. Failures are per-prefix and non-fatal.
       const v6Prefixes = scanOptionsRef.current.ipv6Prefixes ?? [];
+      // Issue #117: a cancel token set during IPv4 zeroes the remaining-prefix
+      // plan before ANY prefix launches.
+      const plannedPrefixes = planRemainingPrefixes(v6Prefixes, cancelledScanRef.current);
       if (v6Prefixes.length > 0) {
-        for (const selectedPrefix of v6Prefixes) {
+        if (!continuePrefixLoop(cancelledScanRef.current)) continue; // #117 token gate
+        for (const selectedPrefix of plannedPrefixes) {
+          if (!continuePrefixLoop(cancelledScanRef.current)) break; // stop observed mid-loop
           try {
             const profile = scanOptionsRef.current;
             const v6 = await scanIpv6Prefix(
@@ -281,7 +288,9 @@ function App() {
       // Multicast discovery (issue #46): opt-in read-only mDNS/SSDP listen, merged as
       // presence-only identity claims. Failures are non-fatal — TCP scan stands alone.
       const { mdns: useMdns, ssdp: useSsdp } = scanOptionsRef.current;
-      if (useMdns || useSsdp) {
+      // Issue #117: once cancellation fired, discovery is skipped entirely —
+      // Stop must not let post-scan stages probe the network afterwards.
+      if ((useMdns || useSsdp) && stageAllowed(cancelledScanRef.current)) {
         try {
           const discovery = await discoverMulticast(Boolean(useMdns), Boolean(useSsdp));
           result.hosts = mergeDiscoveredDevices(discovery.devices, result.hosts);

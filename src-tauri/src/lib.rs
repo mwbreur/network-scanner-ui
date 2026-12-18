@@ -147,8 +147,12 @@ struct ScanState {
     is_scanning: bool,
     /// IPv6 sweep phase is active (separate from the IPv4 is_scanning flag so a
     /// Stop during IPv6 can be observed and double runs rejected).
-    ipv6_scanning: bool,
-    should_stop: bool,
+   ipv6_scanning: bool,
+   should_stop: bool,
+    /// Issue #117: whole-scan cancellation token. Set by stop_scan and never
+    /// cleared by later IPv6 prefix invocations — only a fresh IPv4 scan launch
+    /// resets it, mirroring the frontend's cancelledScanRef semantics.
+    user_stopped: bool,
 }
 
 /// Issue #73: the shared busy gate. Both scan starters (IPv4 `start_scan` and
@@ -160,6 +164,55 @@ fn refuse_if_busy(scan_state: &mut ScanState) -> Result<(), String> {
         return Err("Scan already in progress".to_string());
     }
     Ok(())
+}
+
+/// Issue #117: decision for starting an IPv6 prefix sweep. Busy phases refuse
+/// (issue #73 symmetry); a user-requested Stop (`user_stopped`) short-circuits
+/// every later prefix with an immediately-cancelled result instead of letting
+/// the prefix silently clear the cancellation request.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum V6StartDecision {
+    Start,
+    RefuseBusy,
+    CancelledByUser,
+}
+
+pub(crate) fn v6_start_decision(
+    is_scanning: bool,
+    ipv6_scanning: bool,
+    user_stopped: bool,
+) -> V6StartDecision {
+    if is_scanning || ipv6_scanning {
+        return V6StartDecision::RefuseBusy;
+    }
+    if user_stopped {
+        return V6StartDecision::CancelledByUser;
+    }
+    V6StartDecision::Start
+}
+
+#[cfg(test)]
+mod v6_start_gate_tests {
+    use super::*;
+
+    #[test]
+    fn clean_state_starts_the_sweep() {
+        assert_eq!(v6_start_decision(false, false, false), V6StartDecision::Start);
+    }
+
+    #[test]
+    fn busy_phases_refuse_regardless_of_stop_token() {
+        assert_eq!(v6_start_decision(true, false, false), V6StartDecision::RefuseBusy);
+        assert_eq!(v6_start_decision(false, true, false), V6StartDecision::RefuseBusy);
+        assert_eq!(v6_start_decision(false, true, true), V6StartDecision::RefuseBusy);
+    }
+
+    #[test]
+    fn user_stop_survives_across_prefix_boundaries_issue_117() {
+        // Per-phase state was cleared at the previous prefix's end, yet the
+        // whole-scan token must still reject the next invocation.
+        assert_eq!(v6_start_decision(false, false, true), V6StartDecision::CancelledByUser);
+    }
 }
 
 type ScanStateMutex = Arc<Mutex<ScanState>>;
@@ -444,6 +497,9 @@ async fn start_scan(
 
         scan_state.is_scanning = true;
         scan_state.should_stop = false;
+        // Issue #117: a genuinely fresh launch clears any previous user stop
+        // request so the new scan is not misclassified as cancelled (#79b parity).
+        scan_state.user_stopped = false;
     }
 
     // Profile-style targets (validated + expanded backend-side) take precedence
@@ -742,6 +798,9 @@ async fn start_scan(
 async fn stop_scan(state: State<'_, ScanStateMutex>) -> Result<(), String> {
     let mut scan_state = state.lock().map_err(|e| e.to_string())?;
     scan_state.should_stop = true;
+    // Issue #117: remember this as a whole-scan cancellation, not just a
+    // current-phase signal — later IPv6 prefixes must not clear it.
+    scan_state.user_stopped = true;
     Ok(())
 }
 
@@ -956,9 +1015,31 @@ async fn scan_ipv6_prefix(
     // concurrent IPv4 scan is rejected by the same shared busy gate (issue #73).
     {
         let mut scan_state = state.lock().map_err(|e| e.to_string())?;
-        refuse_if_busy(&mut scan_state)?;
-        scan_state.ipv6_scanning = true;
-        scan_state.should_stop = false;
+        match v6_start_decision(
+            scan_state.is_scanning,
+            scan_state.ipv6_scanning,
+            scan_state.user_stopped,
+        ) {
+            V6StartDecision::RefuseBusy => return Err("Scan already in progress".to_string()),
+            V6StartDecision::CancelledByUser => {
+                // Issue #117: a stop pressed during an earlier phase rejects this
+                // prefix outright — nothing is probed and the caller receives
+                // cancelled:true so the UI records the partial result.
+                return Ok(Ipv6ScanResult {
+                    hosts: HashMap::new(),
+                    scan_time: started.elapsed().as_millis() as u64,
+                    total_scanned: 0,
+                    subnet: prefix,
+                    cancelled: true,
+                });
+            }
+            V6StartDecision::Start => {
+                scan_state.ipv6_scanning = true;
+                // Per-phase working flag only; the whole-scan cancellation token
+                // (user_stopped) stays untouched — issue #117.
+                scan_state.should_stop = false;
+            }
+        }
     } // guard dropped before any await: the command future stays Send
 
     let on_progress = |current: usize, total: usize, current_ip: &str| {
@@ -1017,6 +1098,9 @@ async fn scan_ipv6_prefix(
         let mut scan_state = state.lock().map_err(|e| e.to_string())?;
         scan_state.ipv6_scanning = false;
         scan_state.should_stop = false;
+        // NOTE: user_stopped intentionally NOT cleared here (#117) — the next
+        // prefix invocation must still observe the user's stop request. Only a
+        // fresh IPv4 launch resets the token.
     }
 
     let outcome = outcome_result?;
@@ -1783,6 +1867,7 @@ mod tests {
             is_scanning: false,
             ipv6_scanning: true,
             should_stop: false,
+            user_stopped: false,
         };
         assert!(refuse_if_busy(&mut ipv6_active).is_err());
         assert!(
@@ -1795,6 +1880,7 @@ mod tests {
             is_scanning: true,
             ipv6_scanning: false,
             should_stop: false,
+            user_stopped: false,
         };
         assert!(refuse_if_busy(&mut ipv4_active).is_err());
         assert!(ipv4_active.is_scanning);
@@ -1804,6 +1890,7 @@ mod tests {
             is_scanning: true,
             ipv6_scanning: true,
             should_stop: true,
+            user_stopped: false,
         };
         assert!(refuse_if_busy(&mut both).is_err());
     }
