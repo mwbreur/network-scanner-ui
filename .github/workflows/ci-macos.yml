@@ -1,4 +1,4 @@
-name: CI (macOS compile)
+name: CI (macOS check & tests)
 
 on:
   push:
@@ -12,7 +12,7 @@ on:
 # cancelled/retried without blocking Windows/Linux signals.
 jobs:
   rust-macos-check:
-    name: Rust compile check (macos-latest)
+    name: Rust check & tests (macos-latest)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,3 +24,7 @@ jobs:
       # (getifaddrs on macOS) builds.
       - name: Cargo check
         run: cargo check --locked --manifest-path src-tauri/Cargo.toml
+      # Issue #118: run the Rust suite on macOS runners as well, so platform
+      # behaviour is verified by execution, not just compilation.
+      - name: Cargo tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
