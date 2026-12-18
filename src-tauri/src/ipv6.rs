@@ -539,11 +539,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn wide_matches_compares_case_insensitively_and_handles_null() {
-        let wide: Vec<u16> = "Ethernet 3".encode_utf16().chain([0u16]).collect();
-        assert!(wide_matches(wide.as_ptr(), "ethernet 3"));
-        assert!(wide_matches(wide.as_ptr(), "Ethernet 3"));
-        assert!(!wide_matches(wide.as_ptr(), "Wi-Fi"));
-        assert!(!wide_matches(std::ptr::null(), "ethernet 3"));
+        // wide_matches takes *mut u16 (Windows API shape): pass mutable pointers.
+        let mut wide: Vec<u16> = "Ethernet 3".encode_utf16().chain([0u16]).collect();
+        assert!(wide_matches(wide.as_mut_ptr(), "ethernet 3"));
+        assert!(wide_matches(wide.as_mut_ptr(), "Ethernet 3"));
+        assert!(!wide_matches(wide.as_mut_ptr(), "Wi-Fi"));
+        assert!(!wide_matches(std::ptr::null_mut(), "ethernet 3"));
     }
 
     #[test]
