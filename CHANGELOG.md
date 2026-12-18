@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **Release version gate (#121)**: `release.yml` now fails the build when the pushed tag disagrees with any version field (`package.json`, `Cargo.toml`, `Cargo.lock`, `tauri.conf.json`). This prevents a repeat of **v0.1.2, whose bundles shipped labeled 0.1.1** — the tag bumped only `package.json`, while tauri-action derives the bundle label from the Rust-side versions. All version fields are now aligned for the next release.
+
 ## [0.1.2] - 2026-12-18
 
 ### Fixed
