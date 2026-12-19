@@ -1,5 +1,3 @@
-"use client";
-
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
 import { getSavedState, startScan as runScan, stopScan as runStopScan, preflightScan, scanIpv6Prefix, isTauri } from "@/lib/backend";
 import { ProfilePanel } from "@/components/ProfilePanel";
@@ -202,7 +200,7 @@ function App() {
     loadSavedState();
   }, []);
 
-    const toggleTheme = useCallback(() => {
+  const toggleTheme = useCallback(() => {
     setState(prev => {
       const newTheme = prev.theme === 'dark' ? 'light' : 'dark';
       localStorage.setItem('theme', newTheme);

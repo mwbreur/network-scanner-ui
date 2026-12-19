@@ -1,7 +1,6 @@
 // Monitoring alert timeline + rule controls (issue #11). Shows the deduplicated
 // alert events with acknowledge/mute controls and per-category toggles.
 
-"use client";
 
 import { useEffect } from "react";
 import { Badge } from "@/components/ui/Badge";

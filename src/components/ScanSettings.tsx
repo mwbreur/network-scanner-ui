@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Ipv6Settings } from "@/components/Ipv6Settings";

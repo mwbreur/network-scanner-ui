@@ -1,7 +1,6 @@
 // Device fingerprint panel (issue #12): on-demand evidence-based role report
 // with an opt-in read-only SNMP probe. Passive discovery stays the default.
 
-"use client";
 
 import { useEffect, useState } from "react";
 import { applyHostSwitch } from "@/lib/fingerprint-view";

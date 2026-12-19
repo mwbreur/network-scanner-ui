@@ -1,5 +1,3 @@
-"use client";
-
 import { Badge } from "@/components/ui/Badge";
 import type { HostState } from "@/types";
 import { cn } from "@/lib/utils";

@@ -100,7 +100,7 @@ Every release also publishes a container image to GitHub Container Registry for 
 
 ```bash
 docker run --rm --network=host --cap-add=NET_RAW \
-  ghcr.io/mwbreur/network-scanner-ui:v0.1.0 \
+  ghcr.io/mwbreur/network-scanner-ui:latest \
   --scan --subnet 192.168.1.0/24
 ```
 
