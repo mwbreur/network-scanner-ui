@@ -27,4 +27,7 @@ jobs:
       # Issue #118: run the Rust suite on macOS runners as well, so platform
       # behaviour is verified by execution, not just compilation.
       - name: Cargo tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+        # Issue #140: serial execution makes the crash attribution exact —
+        # the last streamed test result pinpoints the faulting test instead
+        # of leaving a parallel-interleaved guess.
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --test-threads=1

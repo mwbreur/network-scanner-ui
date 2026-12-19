@@ -254,10 +254,14 @@ mod tests {
         // Every read goes through the bounded helpers, so the walk itself
         // cannot over-run a small allocation. CI logs show the per-entry
         // lines when the suite runs with --nocapture (or on failure).
+        // Issue #140 round 2: stderr is UNBUFFERED — these lines survive a
+        // mid-walk SIGSEGV, unlike stdout which the harness buffers and loses
+        // when the test binary dies. Serial CI (--test-threads=1) then pins
+        // the exact interface that faults.
         let mut list: *mut IfAddrs = std::ptr::null_mut();
         let rc = unsafe { getifaddrs(&mut list) };
         if rc != 0 || list.is_null() {
-            println!("diagnostic: getifaddrs failed (rc={rc})");
+            eprintln!("diagnostic: getifaddrs failed (rc={rc})");
             return;
         }
         let mut seen = 0usize;
@@ -276,7 +280,10 @@ mod tests {
             let declared = sa_declared_len(entry.ifa_addr);
             let family = bounded_sa_bytes(entry.ifa_addr, SA_FAMILY_OFFSET + 1)
                 .and_then(|raw| family_at(raw, SA_FAMILY_OFFSET));
-            println!("ifaddrs[{seen}]: name={name} sa_len={declared:?} family={family:?}");
+            let nmask_declared = sa_declared_len(entry.ifa_netmask);
+            eprintln!(
+                "ifaddrs[{seen}]: name={name} sa_len={declared:?} family={family:?} netmask_sa_len={nmask_declared:?}"
+            );
             seen += 1;
             cur = next_or_null(entry.ifa_next);
         }
