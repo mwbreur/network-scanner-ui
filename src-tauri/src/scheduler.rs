@@ -428,10 +428,10 @@ mod tests {
             launchctl_bootstrap_cmd(501, Path::new("/Users/m/Library/LaunchAgents/x.plist")),
             vec!["launchctl", "bootstrap", "gui/501", "/Users/m/Library/LaunchAgents/x.plist"]
         );
-        assert_eq!(launchctl_bootout_cmd(501), vec!["launchctl", "bootout", format!("gui/501/{LAUNCHD_LABEL}")]);
+        assert_eq!(launchctl_bootout_cmd(501), vec!["launchctl".into(), "bootout".into(), format!("gui/501/{LAUNCHD_LABEL}")]);
         assert_eq!(
             launchctl_print_cmd(501),
-            vec!["launchctl", "print", format!("gui/501/{LAUNCHD_LABEL}")]
+            vec!["launchctl".into(), "print".into(), format!("gui/501/{LAUNCHD_LABEL}")]
         );
     }
 
