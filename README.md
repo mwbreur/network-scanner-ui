@@ -235,6 +235,10 @@ The CI pipeline executes this Rust suite on Windows and macOS runners as well (#
 so platform-specific adapter enumeration and scheduling code is verified by running,
 not merely compiled.
 
+The macOS lane is intentionally advisory: it runs as its own workflow and is excluded
+from the required status checks, so its outcome never gates a merge or a release.
+An outstanding macOS runner crash is tracked under #140.
+
 ## License
 
 No license file is currently present in the repository. Until one is added, do not assume the project is licensed for redistribution or reuse.
