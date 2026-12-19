@@ -106,23 +106,20 @@ fn read_state_with_migration(
             // data survives, but the operator must know adoption did not stick.
             let parent = primary.parent().unwrap_or(Path::new("."));
             match std::fs::create_dir_all(parent) {
-                Ok(()) => {
-                    match std::fs::read(legacy) {
-                        Ok(bytes) => {
-                            if let Err(e) = write_text_atomic(primary, &bytes) {
-                                eprintln!(
-                                    "state migration: adopting {} into {} failed: {e}",
-                                    legacy.display(),
-                                    primary.display()
-                                );
-                            }
+                Ok(()) => match std::fs::read(legacy) {
+                    Ok(bytes) => {
+                        if let Err(e) = write_text_atomic(primary, &bytes) {
+                            eprintln!(
+                                "state migration: adopting {} into {} failed: {e}",
+                                legacy.display(),
+                                primary.display()
+                            );
                         }
-                        Err(e) => eprintln!(
-                            "state migration: reading {} failed: {e}",
-                            legacy.display()
-                        ),
                     }
-                }
+                    Err(e) => {
+                        eprintln!("state migration: reading {} failed: {e}", legacy.display())
+                    }
+                },
                 Err(e) => eprintln!(
                     "state migration: creating directory {} failed: {e}",
                     parent.display()
@@ -2076,11 +2073,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("network_state.json");
 
-        write_text_atomic(
-            &path,
-            br#"{"10.0.0.1":{"open_ports":[80],"services":{}}}"#,
-        )
-        .unwrap();
+        write_text_atomic(&path, br#"{"10.0.0.1":{"open_ports":[80],"services":{}}}"#).unwrap();
         let parsed: HashMap<String, HostInfo> =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert!(parsed.contains_key("10.0.0.1"));
