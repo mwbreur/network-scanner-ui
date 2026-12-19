@@ -4,3 +4,11 @@ dist
 src-tauri/target
 img
 *.log
+# Gaps closed per #130.3 — all gitignored locally, but stage-1 `COPY . .`
+# previously pulled them into the build context:
+.test-build/
+.env*
+.vscode/
+.idea/
+# Workflow YAMLs are never needed inside an image build context.
+.github/

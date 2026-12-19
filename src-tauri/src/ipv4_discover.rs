@@ -67,7 +67,9 @@ pub fn pick_scannable(adapters: Vec<AdapterV4>) -> Option<ScannableIface> {
         if adapter.addr.is_loopback() || adapter.addr.is_unspecified() {
             continue;
         }
-        let Some(mask) = adapter.netmask else { continue };
+        let Some(mask) = adapter.netmask else {
+            continue;
+        };
         let Some(prefix_len) = prefix_len_from_v4_mask(&mask) else {
             continue;
         };
@@ -132,7 +134,9 @@ pub fn adapters_from_ipconfig(output: &str) -> Vec<AdapterV4> {
             current_addr = Some(addr);
             continue;
         }
-        if let Some(mask) = parse_mask(rest) && is_mask_label(&label) {
+        if let Some(mask) = parse_mask(rest)
+            && is_mask_label(&label)
+        {
             pending_mask = Some(mask);
             continue;
         }
@@ -232,8 +236,8 @@ mod windows {
     use std::net::Ipv4Addr;
     use windows_sys::Win32::Foundation::ERROR_BUFFER_OVERFLOW;
     use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
-        GAA_FLAG_INCLUDE_PREFIX, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
+        GAA_FLAG_INCLUDE_PREFIX, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
     };
     use windows_sys::Win32::Networking::WinSock::AF_INET;
 
@@ -300,8 +304,7 @@ mod windows {
         const INITIAL_SIZE: u32 = 15_000;
         let mut size: u32 = INITIAL_SIZE;
         let mut buffer: Vec<u8> = vec![0u8; INITIAL_SIZE as usize];
-        let flags =
-            GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
 
         // Two-call pattern: the first call fails with ERROR_BUFFER_OVERFLOW and
         // reports the size Windows actually needs.
@@ -340,9 +343,7 @@ mod windows {
             while !unicast.is_null() {
                 // SAFETY: each unicast link is valid until its Next is null.
                 let entry = unsafe { &*unicast };
-                if let Some(addr) =
-                    inet_addr(entry.Address.lpSockaddr as *const u8)
-                {
+                if let Some(addr) = inet_addr(entry.Address.lpSockaddr as *const u8) {
                     let mask = inet_prefix(entry.Address.lpSockaddr as *const u8);
                     if !addr.is_loopback() && !addr.is_unspecified() {
                         found.push(AdapterV4 {
@@ -367,8 +368,7 @@ mod windows {
 /// never all-zero/all-one garbage.
 #[allow(dead_code)]
 pub(crate) fn valid_mask(mask: &[u8; 4]) -> bool {
-    prefix_len_from_v4_mask(mask)
-        .is_some_and(|len| (1..=30).contains(&len) && len != 0)
+    prefix_len_from_v4_mask(mask).is_some_and(|len| (1..=30).contains(&len) && len != 0)
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", unix))]
@@ -420,9 +420,8 @@ mod bsd {
             // Linux sockaddr_in = { sa_family(u16), sin_port(u16 BE),
             // sin_addr(4), ... }. Reading u16 LE at offset 0 gives family 2.
             // The address therefore sits at offset 4 on BOTH platforms.
-            let bytes: [u8; 4] = <[u8; 4]>::try_from(
-                std::slice::from_raw_parts(base.add(4), 4)
-            ).ok()?;
+            let bytes: [u8; 4] =
+                <[u8; 4]>::try_from(std::slice::from_raw_parts(base.add(4), 4)).ok()?;
             Some(Ipv4Addr::from(bytes))
         }
     }
@@ -542,7 +541,17 @@ mod tests {
 
     #[test]
     fn ipconfig_parses_standard_two_adapter_output() {
-        let output = concat!("Windows IP Configuration\n\n", "Ethernet adapter Ethernet:\n\n", "   Connection-specific DNS Suffix  . : lan\n", "   IPv4 Address. . . . . . . . . . . : 192.168.1.10\n", "   Subnet Mask . . . . . . . . . . . : 255.255.255.0\n", "   Default Gateway . . . . . . . . . : 192.168.1.1\n\n", "Wireless LAN adapter Wi-Fi:\n\n", "   IPv4 Address. . . . . . . . . . . : 10.0.0.5\n", "   Subnet Mask . . . . . . . . . . . : 255.255.255.0\n");
+        let output = concat!(
+            "Windows IP Configuration\n\n",
+            "Ethernet adapter Ethernet:\n\n",
+            "   Connection-specific DNS Suffix  . : lan\n",
+            "   IPv4 Address. . . . . . . . . . . : 192.168.1.10\n",
+            "   Subnet Mask . . . . . . . . . . . : 255.255.255.0\n",
+            "   Default Gateway . . . . . . . . . : 192.168.1.1\n\n",
+            "Wireless LAN adapter Wi-Fi:\n\n",
+            "   IPv4 Address. . . . . . . . . . . : 10.0.0.5\n",
+            "   Subnet Mask . . . . . . . . . . . : 255.255.255.0\n"
+        );
         let adapters = adapters_from_ipconfig(output);
         assert_eq!(adapters.len(), 2);
         assert_eq!(adapters[0].addr, Ipv4Addr::new(192, 168, 1, 10));
@@ -555,7 +564,14 @@ mod tests {
         // The subnet mask must belong to the adapter block it directly follows;
         // a DHCP/lease line after the mask ends the block cleanly, and a later
         // adapter without its own mask does not inherit the previous one.
-        let output = concat!("Ethernet adapter Ethernet:\n\n", "   IPv4 Address. . . . . . . . . . . : 192.168.1.10\n", "   Subnet Mask . . . . . . . . . . . : 255.255.255.0\n", "   Lease Obtained. . . . . . . . . . : Monday\n\n", "Ethernet adapter Tunnel:\n\n", "   IPv4 Address. . . . . . . . . . . : 192.168.99.1\n");
+        let output = concat!(
+            "Ethernet adapter Ethernet:\n\n",
+            "   IPv4 Address. . . . . . . . . . . : 192.168.1.10\n",
+            "   Subnet Mask . . . . . . . . . . . : 255.255.255.0\n",
+            "   Lease Obtained. . . . . . . . . . : Monday\n\n",
+            "Ethernet adapter Tunnel:\n\n",
+            "   IPv4 Address. . . . . . . . . . . : 192.168.99.1\n"
+        );
         let adapters = adapters_from_ipconfig(output);
         assert_eq!(adapters.len(), 2);
         assert_eq!(adapters[0].netmask, Some([255, 255, 255, 0]));
@@ -567,7 +583,10 @@ mod tests {
         assert!(adapters_from_ipconfig("").is_empty());
         assert!(adapters_from_ipconfig("no adapters here\n").is_empty());
         // IPv6-only output yields no IPv4 adapters.
-        let v6_only = concat!("Ethernet adapter Ethernet:\n\n", "   IPv6 Address. . . . . . . . . . . : fe80::abcd\n");
+        let v6_only = concat!(
+            "Ethernet adapter Ethernet:\n\n",
+            "   IPv6 Address. . . . . . . . . . . : fe80::abcd\n"
+        );
         assert!(adapters_from_ipconfig(v6_only).is_empty());
     }
 

@@ -169,8 +169,8 @@ mod tests {
             "\r\n",
             "<rootDevice>…</rootDevice>\r\n"
         )
-            .as_bytes()
-            .to_vec()
+        .as_bytes()
+        .to_vec()
     }
 
     #[test]
@@ -178,9 +178,18 @@ mod tests {
         let msg = parse_ssdp(&sample_response()).expect("valid response");
         assert_eq!(msg.status_line, "HTTP/1.1 200 OK");
         assert!(!msg.is_search_request());
-        assert_eq!(msg.header("usn"), Some("uuid:1234-abcd::urn:schemas-upnp-org:device:MediaServer:1"));
-        assert_eq!(msg.header("LOCATION"), Some("http://192.168.1.24:8200/description.xml"));
-        assert_eq!(msg.header("server"), Some("Linux/4.9 UPnP/1.0 MyServer/1.0")); // case-insensitive
+        assert_eq!(
+            msg.header("usn"),
+            Some("uuid:1234-abcd::urn:schemas-upnp-org:device:MediaServer:1")
+        );
+        assert_eq!(
+            msg.header("LOCATION"),
+            Some("http://192.168.1.24:8200/description.xml")
+        );
+        assert_eq!(
+            msg.header("server"),
+            Some("Linux/4.9 UPnP/1.0 MyServer/1.0")
+        ); // case-insensitive
         assert_eq!(msg.header("nonexistent"), None);
     }
 
@@ -200,7 +209,8 @@ mod tests {
 
     #[test]
     fn tolerates_lf_only_line_endings_and_stops_at_body() {
-        let datagram = "HTTP/1.1 200 OK\nSERVER: Test/1.0\nLOCATION: http://x/y\n\nbody junk\r\nmore";
+        let datagram =
+            "HTTP/1.1 200 OK\nSERVER: Test/1.0\nLOCATION: http://x/y\n\nbody junk\r\nmore";
         let msg = parse_ssdp(datagram.as_bytes()).expect("valid response");
         assert_eq!(msg.header("server"), Some("Test/1.0"));
         // Anything after the blank line must not leak into headers.

@@ -766,8 +766,7 @@ mod tests {
 
     #[test]
     fn parses_ipv6_and_continuation_dns_servers_from_ipconfig() {
-        let output = "Windows IP Configuration\n"
-            .to_string()
+        let output = "Windows IP Configuration\n".to_string()
             + "      DNS Servers . . . . . . . . . . : 192.168.1.1\n"
             + "                                      2001:4860:4860::8888\n"
             + "                                      192.168.1.1\n"

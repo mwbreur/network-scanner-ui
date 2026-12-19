@@ -149,7 +149,10 @@ pub fn parse_mdns_records(packet: &[u8]) -> Option<Vec<MdnsRecord>> {
     for _ in 0..rr_total {
         let (name, next) = read_name(packet, pos)?;
         // Fixed RR tail: type(2) + class(2) + ttl(4) + rdlength(2) = 10 bytes.
-        if next.checked_add(10).map_or(true, |tail| tail > packet.len()) {
+        if next
+            .checked_add(10)
+            .map_or(true, |tail| tail > packet.len())
+        {
             return None;
         }
         let record_type = u16_at(packet, next)?;
@@ -197,7 +200,10 @@ pub fn derive_hosts(records: &[MdnsRecord]) -> Vec<(String, String)> {
         if hostname.is_empty() || hostname.chars().any(|c| c == '_') {
             continue;
         }
-        if !out.iter().any(|(existing_ip, _)| existing_ip == &ip.to_string()) {
+        if !out
+            .iter()
+            .any(|(existing_ip, _)| existing_ip == &ip.to_string())
+        {
             out.push((ip.to_string(), hostname));
         }
     }
@@ -414,7 +420,10 @@ mod tests {
         ];
 
         let hosts = derive_hosts(&records);
-        assert_eq!(hosts, vec![( "192.168.1.50".to_string(), "office-pc".to_string() )]);
+        assert_eq!(
+            hosts,
+            vec![("192.168.1.50".to_string(), "office-pc".to_string())]
+        );
     }
 
     #[test]

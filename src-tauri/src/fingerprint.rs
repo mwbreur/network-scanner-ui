@@ -677,7 +677,10 @@ mod tests {
             encode_oid("18446744073709551616.1.2"),
             Err(OidError::BadComponent(_))
         ));
-        assert!(matches!(encode_oid("abc.def"), Err(OidError::BadComponent(_))));
+        assert!(matches!(
+            encode_oid("abc.def"),
+            Err(OidError::BadComponent(_))
+        ));
         assert!(matches!(encode_oid("1..2"), Err(OidError::BadComponent(_))));
         assert!(matches!(encode_oid(""), Err(OidError::Empty)));
         assert!(matches!(encode_oid("5"), Err(OidError::TooShort)));
