@@ -50,7 +50,12 @@ export function demoLoadSnapshots(): Snapshot[] {
 export function demoSaveSnapshot(snap: Snapshot): void {
   const all = demoLoadSnapshots();
   all.unshift(snap);
-  localStorage.setItem(DEMO_KEY, JSON.stringify(all.slice(0, MAX_DEMO_SNAPSHOTS)));
+  try {
+    localStorage.setItem(DEMO_KEY, JSON.stringify(all.slice(0, MAX_DEMO_SNAPSHOTS)));
+  } catch {
+    // #124: quota / private-mode storage must not throw unhandled. Mirrors
+    // the guards in history.ts and device-management.ts.
+  }
 }
 
 export function demoLoadRetention(): number {
@@ -58,14 +63,22 @@ export function demoLoadRetention(): number {
 }
 
 export function demoSaveRetention(n: number): void {
-  localStorage.setItem(DEMO_RETENTION_KEY, String(Math.max(1, Math.min(200, n))));
+  try {
+    localStorage.setItem(DEMO_RETENTION_KEY, String(Math.max(1, Math.min(200, n))));
+  } catch {
+    // #124: best-effort demo persistence; a storage failure must not throw.
+  }
 }
 
 // ---- pure helpers (unit-tested) ----
 
 export function computeTimelines(snaps: Snapshot[]): DeviceTimeline[] {
+  // #124: order-independent. Demo storage is newest-first (unshift), so sort
+  // a copy ascending before accumulating firstSeen/lastSeen; a newest-first
+  // caller would otherwise report firstSeen/lastSeen backwards.
+  const ordered = [...snaps].sort((a, b) => a.timestamp - b.timestamp);
   const map = new Map<string, DeviceTimeline>();
-  for (const snap of snaps) {
+  for (const snap of ordered) {
     for (const ip of Object.keys(snap.hosts ?? {})) {
       const entry = map.get(ip) ?? { ip, firstSeen: snap.timestamp, lastSeen: snap.timestamp, appearances: 0 };
       entry.lastSeen = snap.timestamp;
@@ -176,7 +189,11 @@ export function loadSchedules(): Schedule[] {
 }
 
 export function saveSchedules(schedules: Schedule[]): void {
-  localStorage.setItem(SCHEDULE_KEY, JSON.stringify(schedules));
+  try {
+    localStorage.setItem(SCHEDULE_KEY, JSON.stringify(schedules));
+  } catch {
+    // #124: quota / private-mode storage must not throw unhandled.
+  }
 }
 
 /**
@@ -215,7 +232,9 @@ export function isDueNow(schedule: Schedule, nowMs: number, windowMs = 60_000): 
   if (!m) return false;
   const d = new Date(nowMs);
   const slot = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Number(m[1]), Number(m[2]), 0, 0);
-  if (schedule.frequency === "weekly" && d.getDay() !== (schedule.weekday ?? 0)) return false;
+  // #124: sanitize like computeNextRun does. A corrupted weekday (8, 2.5)
+  // must not make a weekly schedule silently never-due.
+  if (schedule.frequency === "weekly" && d.getDay() !== sanitizeWeekday(schedule.weekday ?? 0)) return false;
   const elapsed = nowMs - slot.getTime();
   return elapsed >= 0 && elapsed < windowMs;
 }
@@ -249,6 +268,13 @@ export interface ScheduleTickPlan {
   dropped: string[];
 }
 
+/** Minutes-of-day for a schedule time string; Infinity when unparseable. */
+function slotMinutesOf(time: string): number {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(time ?? "");
+  if (!m) return Infinity;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
 /**
  * Pure tick planner: queue every due schedule that has not run yet, start at
  * most one when the scanner is free, and report queued schedules whose window
@@ -262,6 +288,16 @@ export function planScheduleTick(
   busy: boolean
 ): ScheduleTickPlan {
   const dropped: string[] = [];
+  // #124: a schedule deleted while it was queued or done leaves its ledger
+  // key behind; prune keys for ids no longer present so the ledger cannot
+  // grow without bound across ticks.
+  const present = new Set(schedules.map((s) => s.id));
+  for (const id of Object.keys(ledger.queued)) {
+    if (!present.has(id)) delete ledger.queued[id];
+  }
+  for (const id of Object.keys(ledger.done)) {
+    if (!present.has(id)) delete ledger.done[id];
+  }
   for (const s of schedules) {
     const key = slotKeyOf(s, nowMs);
     if (key === null) {
@@ -276,14 +312,26 @@ export function planScheduleTick(
   }
   let start: string | null = null;
   if (!busy) {
+    // #124: start the earliest queued slot rather than the first in array
+    // order, so two schedules sharing a window run chronologically. Strict
+    // "<" keeps array order as the tie-break.
+    let bestId: string | null = null;
+    let bestKey = "";
+    let bestMinutes = Infinity;
     for (const s of schedules) {
       const key = ledger.queued[s.id];
-      if (key !== undefined) {
-        start = s.id;
-        ledger.done[s.id] = key;
-        delete ledger.queued[s.id];
-        break;
+      if (key === undefined) continue;
+      const minutes = slotMinutesOf(s.time);
+      if (minutes < bestMinutes) {
+        bestMinutes = minutes;
+        bestId = s.id;
+        bestKey = key;
       }
+    }
+    if (bestId !== null) {
+      start = bestId;
+      ledger.done[bestId] = bestKey;
+      delete ledger.queued[bestId];
     }
   }
   const queued = schedules
