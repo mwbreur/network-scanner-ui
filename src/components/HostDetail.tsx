@@ -305,7 +305,10 @@ export function HostDetail({ host, discoveredVia }: HostDetailProps) {
                               mode="text"
                             />
                           </div>
-                          <pre className="text-xs font-mono text-muted-foreground whitespace-pre-wrap break-words max-h-32 overflow-auto">
+                          {/* #field-report: no nested scroll box — a long port list must
+                              scroll as ONE pane; per-banner mini-scrollers trapped the
+                              wheel and hid the bottom of the list. */}
+                          <pre className="text-xs font-mono text-muted-foreground whitespace-pre-wrap break-words">
                             {banner}
                           </pre>
                         </div>
