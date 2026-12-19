@@ -1,5 +1,6 @@
 [package]
 name = "network-scanner-ui"
+default-run = "network-scanner-ui"
 version = "0.1.4"
 description = "Professional Network Scanner - Michiel's network scanner. 2026 (copyright)"
 license = "MIT"
