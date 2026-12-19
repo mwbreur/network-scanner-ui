@@ -237,8 +237,13 @@ not merely compiled.
 
 The macOS lane is intentionally advisory: it runs as its own workflow and is excluded
 from the required status checks, so its outcome never gates a merge or a release.
-An outstanding macOS runner crash is tracked under #140.
+The macOS interface-walk SIGSEGV (tracked under #140) is resolved: production reads are
+bounded by declared sa_len, and the live-walk tests are opt-in via NSUI_LIVE_IFDISCOVER=1
+because some runners deliver malformed interface chains.
 
 ## License
 
-No license file is currently present in the repository. Until one is added, do not assume the project is licensed for redistribution or reuse.
+This project is released under the MIT License — see [LICENSE](LICENSE). You may use,
+copy, modify, merge, publish, distribute, sublicense and sell the software, provided the
+copyright and permission notice are retained. The software is provided "as is", without
+warranty of any kind.
