@@ -6,14 +6,14 @@
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 unsafe extern "C" {
-    fn getifaddrs(ifap: *mut *mut RawIfAddrs) -> std::os::raw::c_int;
-    fn freeifaddrs(ifa: *mut RawIfAddrs);
+    fn getifaddrs(ifap: *mut *mut IfAddrs) -> std::os::raw::c_int;
+    fn freeifaddrs(ifa: *mut IfAddrs);
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 #[repr(C)]
-struct RawIfAddrs {
-    ifa_next: *mut RawIfAddrs,
+struct IfAddrs {
+    ifa_next: *mut IfAddrs,
     ifa_name: *const std::os::raw::c_char,
     ifa_addr: *const std::os::raw::c_void,
     ifa_netmask: *const std::os::raw::c_void,
@@ -25,7 +25,7 @@ struct RawIfAddrs {
 fn dump() {
     use std::io::Write;
     let mut out = std::io::stderr();
-    let mut list: *mut RawIfAddrs = std::ptr::null_mut();
+    let mut list: *mut IfAddrs = std::ptr::null_mut();
     eprintln!("ifdiag: calling getifaddrs");
     out.flush().unwrap();
     let rc = unsafe { getifaddrs(&mut list) };
@@ -40,9 +40,7 @@ fn dump() {
         let entry = unsafe { &*node };
         eprintln!(
             "ifdiag[{seen}]: node={node:p} name_ptr={:#x} addr_ptr={:#x} netmask_ptr={:#x}",
-            entry.ifa_name as usize,
-            entry.ifa_addr as usize,
-            entry.ifa_netmask as usize
+            entry.ifa_name as usize, entry.ifa_addr as usize, entry.ifa_netmask as usize
         );
         out.flush().unwrap();
         if !entry.ifa_name.is_null() {

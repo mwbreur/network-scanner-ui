@@ -276,9 +276,7 @@ mod tests {
             let entry = unsafe { &*node };
             eprintln!(
                 "diag[{seen}]: node={node:p} name_ptr={:#x} addr_ptr={:#x} netmask_ptr={:#x}",
-                entry.ifa_name as usize,
-                entry.ifa_addr as usize,
-                entry.ifa_netmask as usize
+                entry.ifa_name as usize, entry.ifa_addr as usize, entry.ifa_netmask as usize
             );
             if entry.ifa_name.is_null() {
                 cur = next_or_null(entry.ifa_next);
