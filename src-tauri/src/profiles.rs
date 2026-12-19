@@ -215,9 +215,11 @@ pub fn all_targets_in_local_prefixes(
     local_prefixes: &[(Ipv4Addr, u8)],
 ) -> bool {
     !local_prefixes.is_empty()
-        && targets
-            .iter()
-            .all(|t| local_prefixes.iter().any(|(addr, len)| target_in_prefix(*t, *addr, *len)))
+        && targets.iter().all(|t| {
+            local_prefixes
+                .iter()
+                .any(|(addr, len)| target_in_prefix(*t, *addr, *len))
+        })
 }
 
 /// Build the pre-flight summary the UI must show before starting a scan.

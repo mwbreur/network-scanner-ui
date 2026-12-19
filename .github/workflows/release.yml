@@ -18,12 +18,19 @@ on:
 permissions:
   contents: write
 
+# One release run per tag; never cancel an in-flight release, but a re-push of
+# the same tag replaces the queued run (#131).
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   bundle:
     name: Bundle (${{ matrix.os }})
     # Guard so a manual dispatch on a branch never touches releases.
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       matrix:
         # macOS is a separate, best-effort job below so macOS runner
@@ -77,8 +84,10 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev patchelf
 
+      # tauri-action pinned to an exact release (#131) instead of the floating
+      # `@v0`, so a new upstream major/minor can't silently change bundling.
       - name: Build bundles and upload to the release
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -93,6 +102,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     continue-on-error: true
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -120,10 +130,32 @@ jobs:
         with:
           workspaces: src-tauri -> target
       - name: Build bundles and upload to the release
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: ${{ github.ref_name }}
           prerelease: ${{ contains(github.ref_name, '-') }}
+
+  # Surfaces every platform's bundle outcome, including the best-effort macOS
+  # leg, so a macOS failure is visible in the run summary instead of being
+  # silently swallowed by continue-on-error (#131).
+  release-summary:
+    name: Release summary
+    needs: [bundle, bundle-macos]
+    if: always() && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Summarise platform outcomes
+        run: |
+          {
+            echo "## Release bundle outcomes"
+            echo "- bundle (ubuntu-latest / windows-latest): ${{ needs.bundle.result }}"
+            echo "- bundle (macos-latest, best-effort): ${{ needs.bundle-macos.result }}"
+            if [ "${{ needs.bundle-macos.result }}" != "success" ]; then
+              echo ""
+              echo "> macOS bundle did not succeed (best-effort). The release is still published with the Linux/Windows bundles."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
