@@ -40,17 +40,31 @@ const MAX_DNS_ENRICHMENT: usize = 8;
 const MAX_TLS_ENRICHMENT: usize = 4;
 const STATE_FILE: &str = "network_state.json";
 
-/// Where scan state lives: the Tauri app-data directory when running as a
-/// desktop app (writable and stable regardless of the launch working
-/// directory), falling back to the process cwd only if the resolver fails.
-/// A legacy `network_state.json` in the old cwd is still read (and migrated)
-/// so existing installs keep their history.
+/// #127: resolve the base directory for persistence paths. Normally the Tauri
+/// app-data directory (writable and stable regardless of the launch working
+/// directory). When the resolver fails the process-cwd fallback remains so
+/// scans keep working, but it is logged loudly on every use — a possibly
+/// world-writable location must never be silent. Shared by the state,
+/// scheduler, background-result and snapshot paths.
+pub(crate) fn persistent_base_dir(app: &AppHandle) -> PathBuf {
+    if let Ok(dir) = app.path().app_data_dir() {
+        return dir;
+    }
+    let cwd = std::env::current_dir().ok();
+    eprintln!(
+        "WARNING: Tauri app-data directory unresolved; persistence falls back \
+         to '{:?}', which may be world-writable. Fix the app configuration so \
+         state lands in the managed app-data directory.",
+        cwd
+    );
+    cwd.unwrap_or_default()
+}
+
+/// Where scan state lives: <persistent base>/network_state.json. A legacy
+/// `network_state.json` in the old cwd is still read (and migrated) so
+/// existing installs keep their history.
 fn state_file_for(app: &AppHandle) -> PathBuf {
-    let base = app
-        .path()
-        .app_data_dir()
-        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
-    base.join(STATE_FILE)
+    persistent_base_dir(app).join(STATE_FILE)
 }
 
 fn legacy_state_file() -> PathBuf {
@@ -59,6 +73,11 @@ fn legacy_state_file() -> PathBuf {
 
 /// Read a saved host map from `primary`, falling back to `legacy` (migrating
 /// it to `primary` when it exists). Missing files yield an empty map.
+///
+/// #127: a corrupt state file is now an error instead of a silent empty map —
+/// the old `unwrap_or_default()` made truncated history indistinguishable from
+/// "nothing saved", and the next scan write would erase it. Migration copy
+/// failures are warned loudly instead of vanishing.
 fn read_state_with_migration(
     primary: &Path,
     legacy: &Path,
@@ -66,9 +85,24 @@ fn read_state_with_migration(
     let mut path = primary;
     if !path.exists() {
         if legacy.exists() {
-            // One-time migration: adopt the legacy file.
-            if std::fs::create_dir_all(primary.parent().unwrap_or(Path::new("."))).is_ok() {
-                let _ = std::fs::copy(legacy, primary);
+            // One-time migration: adopt the legacy file. A failed copy is
+            // reported — the legacy file is still read directly below, so the
+            // data survives, but the operator must know adoption did not stick.
+            let parent = primary.parent().unwrap_or(Path::new("."));
+            match std::fs::create_dir_all(parent) {
+                Ok(()) => {
+                    if let Err(e) = std::fs::copy(legacy, primary) {
+                        eprintln!(
+                            "state migration: copying {} to {} failed: {e}",
+                            legacy.display(),
+                            primary.display()
+                        );
+                    }
+                }
+                Err(e) => eprintln!(
+                    "state migration: creating directory {} failed: {e}",
+                    parent.display()
+                ),
             }
             path = legacy;
         } else {
@@ -76,7 +110,12 @@ fn read_state_with_migration(
         }
     }
     let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    Ok(serde_json::from_str(&content).unwrap_or_default())
+    serde_json::from_str::<HashMap<String, HostInfo>>(&content).map_err(|e| {
+        format!(
+            "Saved state '{}' is corrupt and was NOT loaded: {e}",
+            path.display()
+        )
+    })
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
@@ -1363,7 +1402,9 @@ pub fn run() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_shell::init())
+        // #127: tauri-plugin-shell was registered but never used anywhere in
+        // src — a dead attack surface. Registration and the Cargo dependency
+        // are dropped (no capability referenced it either).
         .manage(ScanStateMutex::default())
         .invoke_handler(tauri::generate_handler![
             start_scan,
@@ -1567,7 +1608,9 @@ async fn scheduler_status(app: AppHandle) -> Result<SchedulerStatus, String> {
     // errors), so the cfg keeps those paths untouched.
     #[cfg(target_os = "macos")]
     let registered = if config.is_some() {
-        let uid = unsafe { libc_getuid() };
+        // #127: uid resolution failure surfaces instead of silently probing
+        // the gui/0 (root) launchd domain and reporting wrong state.
+        let uid = libc_getuid()?;
         launchd_is_registered(uid).await?
     } else {
         false
@@ -1612,7 +1655,7 @@ async fn enable_scheduler(app: AppHandle, config_json: String) -> Result<Schedul
     let need_register = scheduler::should_refresh_registration(existing, (hh, mm));
     #[cfg(target_os = "macos")]
     let need_register = {
-        let uid = unsafe { libc_getuid() };
+        let uid = libc_getuid()?;
         !launchd_is_registered(uid).await?
             || scheduler::should_refresh_registration(existing, (hh, mm))
     };
@@ -1651,7 +1694,7 @@ async fn register_with_platform(
     let plist_path = agents.join(format!("{}.plist", scheduler::LAUNCHD_LABEL));
     std::fs::write(&plist_path, scheduler::launchd_plist(inv, hh, mm))
         .map_err(|e| e.to_string())?;
-    let uid = unsafe { libc_getuid() };
+    let uid = libc_getuid()?;
     let _ = spawn_ok(&scheduler::launchctl_bootout_cmd(uid)).await; // best-effort unload of previous
     // #74: bootstrap failure must reach the caller — swallowing it made a
     // failed registration look registered forever.
@@ -1681,7 +1724,7 @@ async fn unregister_from_platform() -> Result<(), String> {
         .join("Library")
         .join("LaunchAgents")
         .join(format!("{}.plist", scheduler::LAUNCHD_LABEL));
-    let uid = unsafe { libc_getuid() };
+    let uid = libc_getuid()?;
     // #74: only a genuinely loaded agent needs unloading; bootout of an
     // absent agent fails harmlessly, but real failures propagate so disable
     // never reports success on a still-loaded agent.
@@ -1724,15 +1767,24 @@ async fn register_with_platform(
 async fn unregister_from_platform() -> Result<(), String> {
     let home = dirs_home().map_err(|e| e.to_string())?;
     let user_dir = home.join(".config").join("systemd").join("user");
-    let _ = spawn_ok(&scheduler::systemctl_cmd(&[
+    // #127: mirror macOS behaviour — platform-operation failures reach the
+    // caller instead of being swallowed with `let _ =`, so a timer that
+    // failed to disable is never reported as disabled. Local file cleanup
+    // stays best-effort but is logged, not silent.
+    spawn_ok(&scheduler::systemctl_cmd(&[
         "disable",
         "--now",
         scheduler::SYSTEMD_TIMER_UNIT,
     ]))
-    .await;
-    let _ = std::fs::remove_file(user_dir.join(scheduler::SYSTEMD_SERVICE_UNIT));
-    let _ = std::fs::remove_file(user_dir.join(scheduler::SYSTEMD_TIMER_UNIT));
-    let _ = spawn_ok(&scheduler::systemctl_cmd(&["daemon-reload"])).await;
+    .await?;
+    for unit in [scheduler::SYSTEMD_SERVICE_UNIT, scheduler::SYSTEMD_TIMER_UNIT] {
+        match std::fs::remove_file(user_dir.join(unit)) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => eprintln!("scheduler: could not remove {unit}: {e}"),
+        }
+    }
+    spawn_ok(&scheduler::systemctl_cmd(&["daemon-reload"])).await?;
     Ok(())
 }
 
@@ -1772,20 +1824,30 @@ fn dirs_home() -> Result<std::path::PathBuf, String> {
         .map_err(|_| "Could not resolve the user's home directory".to_string())
 }
 
-/// macOS uid without a libc dependency: parsed from the launchctl domain at
-/// bootstrap time would need getuid; instead read it once via std env fallback.
+/// #127: resolve the current uid by parsing `id -u`. This was previously
+/// marked `unsafe` while containing no unsafe code at all (misleading), and
+/// fell back to `unwrap_or(0)` when `id -u` failed or its output was
+/// unparseable — so launchd domain checks (`gui/<uid>/...`) silently probed
+/// uid 0 (root) and reported wrong registration state. Errors now propagate
+/// to callers instead of fabricating a uid.
 #[cfg(target_os = "macos")]
-unsafe fn libc_getuid() -> u32 {
-    // No libc crate available; uid 501-style values vary per machine. Use the
-    // "gui/<uid>" domain resolved lazily: bootstrap accepts `gui/0` only for
-    // root contexts. Practical route: parse `id -u` output once.
-    std::process::Command::new("id")
+fn libc_getuid() -> Result<u32, String> {
+    let out = std::process::Command::new("id")
         .arg("-u")
         .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0)
+        .map_err(|e| format!("could not run `id -u`: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "`id -u` exited non-zero: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let stdout = String::from_utf8(out.stdout)
+        .map_err(|e| format!("`id -u` output was not valid UTF-8: {e}"))?;
+    stdout
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| format!("`id -u` produced unparseable uid: {:?}", stdout.trim()))
 }
 
 /// Spawn a completed Command and surface stderr on failure. Commands are
@@ -1953,6 +2015,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let state = read_state_with_migration(&primary, &legacy).unwrap();
         assert!(state.is_empty());
+    }
+
+    #[test]
+    fn corrupt_state_file_is_reported_not_silently_emptied() {
+        // Regression for issue #127 item 4: the old unwrap_or_default() turned
+        // a corrupt state file into an empty map with no signal, so the UI
+        // showed "no hosts" and the next scan overwrote the damaged history.
+        let dir = std::env::temp_dir().join(format!("nsr-state-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let primary = dir.join(STATE_FILE);
+        let legacy_missing = dir.join("absent-legacy.json");
+        std::fs::write(&primary, "{ this is not json").unwrap();
+
+        let err = read_state_with_migration(&primary, &legacy_missing).unwrap_err();
+        assert!(err.contains("corrupt"), "error must name corruption: {err}");
+
+        // A genuinely empty-but-valid file remains an empty map — distinct
+        // from corruption.
+        std::fs::write(&primary, "{}").unwrap();
+        let state = read_state_with_migration(&primary, &legacy_missing).unwrap();
+        assert!(state.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
