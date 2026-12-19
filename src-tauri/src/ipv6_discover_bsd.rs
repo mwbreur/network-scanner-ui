@@ -16,6 +16,15 @@
 // byte offset 8 in every dialect because len/family/port/flowinfo occupy the
 // leading eight bytes regardless of their internal order.
 
+// Issue #140: the macOS CI test binary SIGSEGVed inside discover() when a
+// getifaddrs entry's sockaddr allocation was smaller than the bytes being
+// read: GitHub runners expose private interfaces (awdl0, llw0, utun*) whose
+// sockaddrs can declare less than sizeof(sockaddr_in6), and the old
+// unbounded 28-byte derefs over-read such allocations. Every sockaddr read
+// below is now bounded by the entry's declared sa_len; entries declaring too
+// little storage are skipped instead of dereferenced, and a diagnostic test
+// prints each entry's name/sa_len/family so CI can see runner oddities.
+
 use std::ffi::CString;
 use std::net::Ipv6Addr;
 
@@ -70,6 +79,52 @@ pub fn if_nametoindex(name: &str) -> Option<u32> {
     if idx == 0 { None } else { Some(idx) }
 }
 
+// --- Bounded sockaddr reads (issue #140) ---------------------------------
+//
+// Darwin's struct sockaddr leads with a one-byte sa_len declaring how much
+// live storage backs the pointer. GitHub's macOS runners expose private
+// interfaces (awdl0, llw0, utun*) whose getifaddrs sockaddrs can declare less
+// than sizeof(sockaddr_in6); the old unbounded 28-byte derefs read past such
+// allocations and SIGSEGVed the test binary. Every wider read below therefore
+// goes through these helpers, which refuse entries whose declared size is too
+// small instead of over-reading them.
+
+/// Declared storage size (`sa_len`, Darwin byte 0) behind a sockaddr pointer;
+/// None for a null pointer. The one-byte read itself always lands inside a
+/// BSD sockaddr allocation (every dialect's struct sockaddr carries at least
+/// 14 payload bytes).
+fn sa_declared_len(addr: *const std::os::raw::c_void) -> Option<usize> {
+    if addr.is_null() {
+        return None;
+    }
+    // SAFETY: byte 0 is within the live sockaddr allocation; see above.
+    Some(unsafe { *addr.cast::<u8>() } as usize)
+}
+
+/// Leading `want` bytes of a sockaddr's storage, bounded by its declared
+/// sa_len. None when the pointer is null or the entry declares fewer than
+/// `want` bytes — callers skip the entry instead of over-reading it.
+fn bounded_sa_bytes(addr: *const std::os::raw::c_void, want: usize) -> Option<&[u8]> {
+    let declared = sa_declared_len(addr)?;
+    if declared < want {
+        return None;
+    }
+    // SAFETY: `declared` bytes are live storage and `want <= declared`.
+    Some(unsafe { std::slice::from_raw_parts(addr.cast::<u8>(), want) })
+}
+
+/// sockaddr_in6 view of `addr`, only when the entry declares at least
+/// sizeof(sockaddr_in6) bytes of storage (issue #140). The caller must have
+/// verified the family byte is AF_INET6 first; sin6_addr sits at byte 8 in
+/// every dialect (issue #80), so the view itself is layout-independent.
+fn in6_view(addr: *const std::os::raw::c_void) -> Option<&SockAddrIn6> {
+    // Refuse entries declaring too little storage before any struct deref.
+    bounded_sa_bytes(addr, std::mem::size_of::<SockAddrIn6>())?;
+    // SAFETY: the bounded read above proved sizeof(sockaddr_in6) live bytes
+    // at a suitably aligned malloc pointer; family is pre-verified by caller.
+    Some(unsafe { &*(addr.cast::<SockAddrIn6>()) })
+}
+
 pub fn discover() -> Vec<DiscoveredPrefix> {
     let mut list: *mut IfAddrs = std::ptr::null_mut();
     // SAFETY: getifaddrs writes one pointer; freeifaddrs below reclaims it.
@@ -87,16 +142,24 @@ pub fn discover() -> Vec<DiscoveredPrefix> {
             cur = next_or_null(entry.ifa_next);
             continue;
         }
-        // SAFETY: ifa_addr points at live sockaddr storage; read the family
-        // byte through the platform offset rather than assuming one dialect's
-        // struct ordering (issue #80). Two bytes cover every known layout.
-        let raw = unsafe { std::slice::from_raw_parts(entry.ifa_addr.cast::<u8>(), 2) };
+        // Read the family byte through the platform offset (issue #80),
+        // bounded by the entry's declared sa_len so a too-small allocation on
+        // a runner interface cannot be over-read (issue #140).
+        let Some(raw) = bounded_sa_bytes(entry.ifa_addr, SA_FAMILY_OFFSET + 1) else {
+            cur = next_or_null(entry.ifa_next);
+            continue;
+        };
         if family_at(raw, SA_FAMILY_OFFSET).is_some_and(|f| f as u16 == AF_INET6) {
             let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }
                 .to_string_lossy()
                 .into_owned();
-            // SAFETY: ifa_addr points at a sockaddr_in6 when family is AF_INET6.
-            let addr6 = unsafe { &*(entry.ifa_addr as *const SockAddrIn6) };
+            // Issue #140: decode only when the entry declares a full
+            // sockaddr_in6 of storage; awdl0/llw0/utun* entries declaring
+            // less are skipped rather than dereferenced.
+            let Some(addr6) = in6_view(entry.ifa_addr) else {
+                cur = next_or_null(entry.ifa_next);
+                continue;
+            };
             let addr = Ipv6Addr::from(addr6.sin6_addr);
             if !addr.is_loopback() && !addr.is_unspecified() && !addr.is_multicast() {
                 let len = netmask_prefix_len(entry.ifa_netmask).or_else(|| {
@@ -123,17 +186,15 @@ fn next_or_null(next: *mut IfAddrs) -> Option<*mut IfAddrs> {
 
 /// Derive a prefix length from an ifa_netmask entry, if present and valid.
 fn netmask_prefix_len(netmask: *const std::os::raw::c_void) -> Option<u8> {
-    if netmask.is_null() {
-        return None;
-    }
-    // SAFETY: caller guarantees sockaddr storage; family byte read at the
-    // platform-dialect offset (issue #80), two bytes suffice for any layout.
-    let raw = unsafe { std::slice::from_raw_parts(netmask.cast::<u8>(), 2) };
+    // Issue #140: bound the family read by the netmask entry's declared
+    // sa_len; a null or too-small entry decodes to None and discover() falls
+    // back to the link-local /64 heuristic instead of over-reading.
+    let raw = bounded_sa_bytes(netmask, SA_FAMILY_OFFSET + 1)?;
     if family_at(raw, SA_FAMILY_OFFSET).map(u16::from) != Some(AF_INET6) {
         return None;
     }
-    // SAFETY: family-checked sockaddr_in6 for the mask bytes.
-    let mask6 = unsafe { &*(netmask as *const SockAddrIn6) };
+    // Issue #140: the mask view needs a full sockaddr_in6 of declared storage.
+    let mask6 = in6_view(netmask)?;
     prefix_len_from_mask(&mask6.sin6_addr)
 }
 
@@ -180,5 +241,46 @@ mod tests {
             assert_eq!(net.to_string(), p.prefix.split('/').next().unwrap());
             assert!((1..=128).contains(&len));
         }
+    }
+
+    #[test]
+    fn diagnostic_chain_walk_reports_every_entry() {
+        // Issue #140: walk the raw getifaddrs chain and print each entry's
+        // name, declared sa_len and family byte, so a macOS CI run shows the
+        // runner interfaces (awdl0/llw0/utun*) and their declared sizes.
+        // Every read goes through the bounded helpers, so the walk itself
+        // cannot over-run a small allocation. CI logs show the per-entry
+        // lines when the suite runs with --nocapture (or on failure).
+        let mut list: *mut IfAddrs = std::ptr::null_mut();
+        let rc = unsafe { getifaddrs(&mut list) };
+        if rc != 0 || list.is_null() {
+            println!("diagnostic: getifaddrs failed (rc={rc})");
+            return;
+        }
+        let mut seen = 0usize;
+        let mut cur = Some(list);
+        while let Some(node) = cur {
+            // SAFETY: node is a live ifaddrs entry for as long as the walk.
+            let entry = unsafe { &*node };
+            if entry.ifa_name.is_null() {
+                cur = next_or_null(entry.ifa_next);
+                continue;
+            }
+            // SAFETY: ifa_name is a NUL-terminated C string per the API.
+            let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }
+                .to_string_lossy()
+                .into_owned();
+            let declared = sa_declared_len(entry.ifa_addr);
+            let family = bounded_sa_bytes(entry.ifa_addr, SA_FAMILY_OFFSET + 1)
+                .and_then(|raw| family_at(raw, SA_FAMILY_OFFSET));
+            println!("ifaddrs[{seen}]: name={name} sa_len={declared:?} family={family:?}");
+            seen += 1;
+            cur = next_or_null(entry.ifa_next);
+        }
+        // SAFETY: reclaim the chain exactly once after the walk finished.
+        unsafe { freeifaddrs(list) };
+        // lo0 is always present on a macOS runner; an empty chain would mean
+        // getifaddrs itself misbehaved rather than a private-interface oddity.
+        assert!(seen > 0, "getifaddrs returned an empty chain");
     }
 }

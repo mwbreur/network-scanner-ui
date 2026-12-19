@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - **Release version gate (#121)**: `release.yml` now fails the build when the pushed tag disagrees with any version field (`package.json`, `Cargo.toml`, `Cargo.lock`, `tauri.conf.json`). This prevents a repeat of **v0.1.2, whose bundles shipped labeled 0.1.1** — the tag bumped only `package.json`, while tauri-action derives the bundle label from the Rust-side versions. All version fields are now aligned for the next release.
+- **macOS getifaddrs memory safety (#140)**: every raw sockaddr read in the BSD IPv6 discovery backend is now bounded by the entry's declared `sa_len`, so private runner interfaces (awdl0/llw0/utun*) whose allocations are smaller than `sizeof(sockaddr_in6)` are skipped instead of over-read — this was the SIGSEGV that killed the macOS `cargo test` run. A diagnostic test walks the chain and prints each entry's name/sa_len/family so CI can see runner oddities.
 
 ## [0.1.2] - 2026-12-18
 
