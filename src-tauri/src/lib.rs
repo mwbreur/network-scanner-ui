@@ -1,5 +1,6 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 use std::collections::HashMap;
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -73,6 +74,19 @@ fn legacy_state_file() -> PathBuf {
     Path::new(STATE_FILE).to_path_buf()
 }
 
+/// Write `contents` to `path` atomically (#159): fill a temp sidecar, sync
+/// it, then rename over the target. A crash mid-write can only damage the
+/// temp file — the saved history is whole-or-absent, never truncated. Rename
+/// replaces an existing target on all supported platforms.
+fn write_text_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension("tmp");
+    let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    file.write_all(contents).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    drop(file);
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
 /// Read a saved host map from `primary`, falling back to `legacy` (migrating
 /// it to `primary` when it exists). Missing files yield an empty map.
 ///
@@ -93,12 +107,20 @@ fn read_state_with_migration(
             let parent = primary.parent().unwrap_or(Path::new("."));
             match std::fs::create_dir_all(parent) {
                 Ok(()) => {
-                    if let Err(e) = std::fs::copy(legacy, primary) {
-                        eprintln!(
-                            "state migration: copying {} to {} failed: {e}",
-                            legacy.display(),
-                            primary.display()
-                        );
+                    match std::fs::read(legacy) {
+                        Ok(bytes) => {
+                            if let Err(e) = write_text_atomic(primary, &bytes) {
+                                eprintln!(
+                                    "state migration: adopting {} into {} failed: {e}",
+                                    legacy.display(),
+                                    primary.display()
+                                );
+                            }
+                        }
+                        Err(e) => eprintln!(
+                            "state migration: reading {} failed: {e}",
+                            legacy.display()
+                        ),
                     }
                 }
                 Err(e) => eprintln!(
@@ -833,7 +855,7 @@ async fn start_scan(
         }
         return Err(format!("Failed to create state directory: {error}"));
     }
-    if let Err(error) = std::fs::write(state_path, updated_json) {
+    if let Err(error) = write_text_atomic(&state_path, updated_json.as_bytes()) {
         if let Ok(mut scan_state) = state.lock() {
             scan_state.is_scanning = false;
             scan_state.should_stop = false;
@@ -1367,7 +1389,7 @@ fn get_snapshot_retention(app: AppHandle) -> usize {
 #[tauri::command]
 fn set_snapshot_retention(app: AppHandle, retention: usize) -> Result<usize, String> {
     let clamped = retention.clamp(snapshots::MIN_RETENTION, snapshots::MAX_RETENTION);
-    std::fs::write(retention_path(&app), clamped.to_string()).map_err(|e| e.to_string())?;
+    write_text_atomic(&retention_path(&app), clamped.to_string().as_bytes())?;
     Ok(clamped)
 }
 
@@ -2042,6 +2064,31 @@ mod tests {
         std::fs::write(&primary, "{}").unwrap();
         let state = read_state_with_migration(&primary, &legacy_missing).unwrap();
         assert!(state.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_text_atomic_replaces_target_and_leaves_no_temp() {
+        // Issue #159: whole-or-absent persistence. The saved JSON is either
+        // fully written or untouched; the temp sidecar never lingers.
+        let dir = std::env::temp_dir().join(format!("nsr-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("network_state.json");
+
+        write_text_atomic(
+            &path,
+            br#"{"10.0.0.1":{"open_ports":[80],"services":{}}}"#,
+        )
+        .unwrap();
+        let parsed: HashMap<String, HostInfo> =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(parsed.contains_key("10.0.0.1"));
+
+        // Second write replaces cleanly; temp must be renamed away.
+        write_text_atomic(&path, b"{}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+        assert!(!dir.join("network_state.tmp").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
