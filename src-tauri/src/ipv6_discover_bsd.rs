@@ -260,6 +260,10 @@ mod tests {
         // the exact interface that faults.
         let mut list: *mut IfAddrs = std::ptr::null_mut();
         let rc = unsafe { getifaddrs(&mut list) };
+        // Round 3: trace EVERY step — whichever line is the last one seen in
+        // CI pins the faulting operation exactly (the previous round proved
+        // the crash happens before the first entry line prints).
+        eprintln!("diag: getifaddrs rc={rc} list={list:p}");
         if rc != 0 || list.is_null() {
             eprintln!("diagnostic: getifaddrs failed (rc={rc})");
             return;
@@ -269,6 +273,12 @@ mod tests {
         while let Some(node) = cur {
             // SAFETY: node is a live ifaddrs entry for as long as the walk.
             let entry = unsafe { &*node };
+            eprintln!(
+                "diag[{seen}]: node={node:p} name_ptr={:#x} addr_ptr={:#x} netmask_ptr={:#x}",
+                entry.ifa_name as usize,
+                entry.ifa_addr as usize,
+                entry.ifa_netmask as usize
+            );
             if entry.ifa_name.is_null() {
                 cur = next_or_null(entry.ifa_next);
                 continue;
@@ -277,6 +287,7 @@ mod tests {
             let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }
                 .to_string_lossy()
                 .into_owned();
+            eprintln!("diag[{seen}]: name decoded ok ({name})");
             let declared = sa_declared_len(entry.ifa_addr);
             let family = bounded_sa_bytes(entry.ifa_addr, SA_FAMILY_OFFSET + 1)
                 .and_then(|raw| family_at(raw, SA_FAMILY_OFFSET));
