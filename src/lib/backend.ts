@@ -43,6 +43,7 @@ const MOCK_DEVICES: Array<{ ip: string; ports: Array<[number, string]>; oui?: st
   { ip: "192.168.1.200", ports: [[22, "SSH-2.0-OpenSSH_7.4"], [8080, "HTTP/1.1 200 — OctoPrint"]] },
   { ip: "192.168.1.25", oui: "00:03:93", ports: [[22, "SSH-2.0-OpenSSH_9.6p1 macOS"], [443, "HTTP/1.1 200 OK — nginx"]] },
   { ip: "192.168.1.250", ports: [[80, "HTTP/1.1 302 — UniFi Network Controller"], [443, "HTTP/1.1 200 OK — UniFi"], [8080, "HTTP/1.1 200 — UniFi"]] },
+  { ip: "192.168.1.77", ports: [[22, "SSH-2.0-OpenSSH_9.6p1 Ubuntu 3"], [80, "HTTP/1.1 200 OK — nginx"], [443, "HTTP/1.1 200 OK — nginx"], [445, "SMB 3.1.1 — Windows Server"], [3306, "MySQL 8.0 protocol handshake"], [3389, "Microsoft Terminal Services (RDP)"], [5432, "PostgreSQL 16"], [8080, "HTTP/1.1 200 — Tomcat"], [8443, "HTTP/1.1 200 — Grafana"], [9000, "HTTP/1.1 200 — Portainer"]] },
 ];
 
 // ARP-only devices: alive at layer 2 (they answered the ARP sweep) but with no
