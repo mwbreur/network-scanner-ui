@@ -40,6 +40,23 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Release gate (#121): the tag, the Rust crate, the Tauri config and
+      # package.json must all carry the same version, or the bundle ships a
+      # label that disagrees with the release name (v0.1.2 shipped 0.1.1
+      # bundles — see CHANGELOG).
+      - name: Version gate
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
+          conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          pkg=$(node -p "require('./package.json').version")
+          echo "tag=v$tag  crate=$crate  tauri.conf=$conf  package.json=$pkg"
+          if [ "$crate" != "$tag" ] || [ "$conf" != "$tag" ] || [ "$pkg" != "$tag" ]; then
+            echo "::error::version mismatch — tag v$tag vs crate $crate / tauri.conf $conf / package.json $pkg"
+            exit 1
+          fi
+
       # Release gate: keep the frontend suite green before bundling.
       - name: Frontend tests
         run: npm test
@@ -84,6 +101,18 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - name: Version gate
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
+          conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          pkg=$(node -p "require('./package.json').version")
+          echo "tag=v$tag  crate=$crate  tauri.conf=$conf  package.json=$pkg"
+          if [ "$crate" != "$tag" ] || [ "$conf" != "$tag" ] || [ "$pkg" != "$tag" ]; then
+            echo "::error::version mismatch — tag v$tag vs crate $crate / tauri.conf $conf / package.json $pkg"
+            exit 1
+          fi
       - name: Frontend tests
         run: npm test
       - uses: dtolnay/rust-toolchain@stable
