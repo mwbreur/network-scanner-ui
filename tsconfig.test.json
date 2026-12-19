@@ -1,4 +1,9 @@
 {
+  // Intentional drift from tsconfig.json (ESNext/bundler): the frontend
+  // regression suite compiles to CommonJS so scripts/run-tests.mjs can run
+  // it with `node --test` (it writes a type:"commonjs" marker into
+  // .test-build/). Node10 resolution + ignoreDeprecations keep that harness
+  // working; do not "align" it with the app config without reworking the runner.
   "compilerOptions": {
     "target": "ES2022",
     "module": "CommonJS",

@@ -1,5 +1,3 @@
-"use client";
-
 import { Progress } from "@/components/ui/Progress";
 import type { ScanProgress } from "@/types";
 import { formatDuration } from "@/lib/utils";

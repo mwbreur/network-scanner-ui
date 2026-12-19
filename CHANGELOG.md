@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - Stop now cancels the WHOLE scan pipeline (#117): once the user stops, the remaining IPv6 prefix sweeps and post-scan multicast discovery are skipped, while the partial result is still recorded as "cancelled" preserving the inventory baseline. The backend gains a whole-scan `user_stopped` token that later prefix invocations cannot clear (they reject with an immediately-cancelled result); a fresh IPv4 launch resets it. Regression tests on both sides (frontend stop-policy scenarios, Rust start-gate matrix).
-- CI now EXECUTES the Rust test suite on Windows and macOS instead of compile-checking only (#118) — platform-specific adapter enumeration and scheduler code is verified by running, with per-platform results published.
+- CI now EXECUTES the Rust test suite on Windows and macOS runners instead of compile-checking only (#118) — platform-specific adapter enumeration and scheduler code is verified by running. Results surface as workflow pass/fail status only; no per-platform result artifacts are uploaded or published.
 - First execution of the suite on Windows runners surfaced a test-side mismatch — the
   wide-name matcher assertions now pass mutable pointers matching the Windows API shape.
 

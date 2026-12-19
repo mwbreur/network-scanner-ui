@@ -1,5 +1,3 @@
-"use client";
-
 import { useState } from "react";
 import { wakeOnLan } from "@/lib/backend";
 import { Button } from "@/components/ui/Button";

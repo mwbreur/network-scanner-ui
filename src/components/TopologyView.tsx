@@ -3,7 +3,6 @@
 // layout from lib/topology as SVG with zoom/pan; nodes are keyboard-focusable
 // and a plain grouped list provides a non-graph fallback.
 
-"use client";
 
 import { useMemo, useRef, useState, useCallback } from "react";
 import { buildTopology, filterHosts, type DeviceRole } from "@/lib/topology";
