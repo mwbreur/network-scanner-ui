@@ -22,11 +22,13 @@ export function snapshotSummaryFromWire(r: Record<string, unknown>): SnapshotSum
 
 /** Persisted snapshot JSON (snake aliases) -> consumer Snapshot (camel). */
 export function snapshotFromWire(s: Record<string, unknown>): Snapshot {
-  const base = s as unknown as Snapshot;
+  // Drop the snake_case aliases explicitly so they don't linger in the output
+  // alongside the camelCase keys consumers expect (no duplicated *_ms/*_count).
+  const { duration_ms, host_count, ...rest } = s as Record<string, unknown>;
   return {
-    ...base,
-    durationMs: Number(s.duration_ms ?? 0),
-    hostCount: Number(s.host_count ?? 0),
+    ...(rest as unknown as Snapshot),
+    durationMs: Number(duration_ms ?? 0),
+    hostCount: Number(host_count ?? 0),
   };
 }
 

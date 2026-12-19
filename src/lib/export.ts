@@ -74,7 +74,8 @@ export function exportHosts(hosts: HostState[], format: "csv" | "json" | "html")
 
   download(
     `network-scan-${stamp}.csv`,
-    [header.join(","), ...rows].join("\n"),
+    // UTF-8 BOM so Excel/Sheets read the file as UTF-8 instead of mojibake.
+    `\uFEFF${[header.join(","), ...rows].join("\n")}`,
     "text/csv"
   );
 }

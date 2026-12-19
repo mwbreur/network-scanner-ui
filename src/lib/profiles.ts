@@ -64,14 +64,28 @@ function fromWire(raw: Record<string, unknown>): ScanProfile {
 // ---- validation mirroring src-tauri/src/profiles.rs ----
 
 function parseCidr(raw: string): { error: string } | { ok: true } {
-  const [base, mask] = raw.split("/");
+  // Exactly one '/': an embedded second slash must be rejected, not truncated.
+  const parts = raw.split("/");
+  if (parts.length !== 2) return { error: `Target '${raw}' must be CIDR notation like 192.168.1.0/24` };
+  const [base, mask] = parts;
   if (!base || !mask) return { error: `Target '${raw}' must be CIDR notation like 192.168.1.0/24` };
-  const octets = base.trim().split(".").map(Number);
-  if (octets.length !== 4 || octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) {
+  // Strict dotted-quad: digits-only octets, no leading zeros ("01"/"007" reject).
+  // Number() would otherwise accept hex/scientific forms, and an empty segment
+  // (trailing dot, "192.168.1.") coerces to 0 and slips through as valid.
+  const octetStr = base.trim().split(".");
+  if (octetStr.length !== 4 || octetStr.some((o) => !/^(0|[1-9]\d{0,2})$/.test(o))) {
     return { error: `'${base}' is not a valid IPv4 address` };
   }
+  const octets = octetStr.map(Number);
+  if (octets.some((o) => o > 255)) {
+    return { error: `'${base}' is not a valid IPv4 address` };
+  }
+  // Digits-only prefix; Number() would accept "0x18"/"1e1"-style forms.
+  if (!/^\d{1,2}$/.test(mask)) {
+    return { error: `Target '${raw}': prefix /${mask} out of range (/${MIN_PREFIX}-/${MAX_PREFIX})` };
+  }
   const prefix = Number(mask);
-  if (!Number.isInteger(prefix) || prefix < MIN_PREFIX || prefix > MAX_PREFIX) {
+  if (prefix < MIN_PREFIX || prefix > MAX_PREFIX) {
     return { error: `Target '${raw}': prefix /${mask} out of range (/${MIN_PREFIX}-/${MAX_PREFIX})` };
   }
   // Host bits must be zero.

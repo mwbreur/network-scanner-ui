@@ -58,6 +58,15 @@ export function demoSaveSnapshot(snap: Snapshot): void {
   }
 }
 
+export function demoDeleteSnapshot(id: string): void {
+  const kept = demoLoadSnapshots().filter((s) => s.id !== id);
+  try {
+    localStorage.setItem(DEMO_KEY, JSON.stringify(kept.slice(0, MAX_DEMO_SNAPSHOTS)));
+  } catch {
+    // Best-effort demo persistence; a storage failure must not throw (#124/#128).
+  }
+}
+
 export function demoLoadRetention(): number {
   return Number(localStorage.getItem(DEMO_RETENTION_KEY)) || 20;
 }

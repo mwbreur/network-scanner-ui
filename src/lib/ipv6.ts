@@ -44,11 +44,17 @@ export function validateIpv6Prefix(input: string): string | null {
   if (!trimmed) return null;
   if (!trimmed.includes(":")) return "must contain ':'";
   if (!trimmed.includes("/")) return "prefix length required (e.g. /64)";
-  const [addr, len] = trimmed.split("/");
+  // Exactly one '/': destructuring two of three parts would silently drop an
+  // embedded second slash ("fd00::/64/x") instead of rejecting it.
+  const parts = trimmed.split("/");
+  if (parts.length !== 2) return "unexpected extra '/'";
+  const [addr, len] = parts;
   if (!addr || !len) return "missing address or prefix length";
+  // Digits only: Number() also accepts hex ("0x40"), scientific ("1e2"), signed
+  // and whitespace-padded forms, none of which are valid CIDR lengths.
+  if (!/^\d{1,3}$/.test(len)) return "prefix length must be 1-128";
   const n = Number(len);
-  if (!Number.isInteger(n) || n < 1 || n > 128) return "prefix length must be 1-128";
-  if (len.includes("/")) return "unexpected extra '/'";
+  if (n < 1 || n > 128) return "prefix length must be 1-128";
   if (!isValidIpv6Address(addr)) return "address part is not valid IPv6";
   return null;
 }

@@ -145,6 +145,16 @@ export function evaluateScan(
         const beforeSvc = Object.keys(before.services ?? {}).sort().join(",");
         const afterSvc = Object.keys(info.services ?? {}).sort().join(",");
         if (beforeSvc !== afterSvc) changed.push(`services ${beforeSvc || "none"} -> ${afterSvc || "none"}`);
+        // sameHostInfo also diffs hostname/mac/vendor/TLS, so a change confined to
+        // those would otherwise yield an empty detail ("1.2.3.4: "). Capture them
+        // too and guard against an empty message regardless.
+        if ((before.hostname ?? "") !== (info.hostname ?? "")) changed.push(`hostname "${before.hostname ?? "-"}" -> "${info.hostname ?? "-"}"`);
+        if ((before.mac ?? "") !== (info.mac ?? "")) changed.push(`mac ${before.mac ?? "-"} -> ${info.mac ?? "-"}`);
+        if ((before.vendor ?? "") !== (info.vendor ?? "")) changed.push(`vendor ${before.vendor ?? "-"} -> ${info.vendor ?? "-"}`);
+        const bSubj = before.tls?.subject ?? "";
+        const aSubj = info.tls?.subject ?? "";
+        if (bSubj !== aSubj) changed.push(`tls subject ${bSubj || "none"} -> ${aSubj || "none"}`);
+        if (changed.length === 0) changed.push("inventory details changed");
         push("service-change", ip, `${ip}: ${changed.join("; ")}`);
       }
     }
@@ -181,9 +191,20 @@ export function acknowledgeAlerts(state: AlertState, id?: string): AlertState {
 }
 
 /** Cap the timeline so long-running monitoring cannot grow without bound. */
-export function pruneAlertState(state: AlertState, maxEvents = 200): AlertState {
-  if (state.events.length <= maxEvents) return state;
-  return { ...state, events: state.events.slice(-maxEvents) };
+export function pruneAlertState(state: AlertState, maxEvents = 200, maxTracked = 500): AlertState {
+  const events = state.events.length > maxEvents ? state.events.slice(-maxEvents) : state.events;
+  // Bound the lookup maps too: miss counters of 0 carry no pending offline signal
+  // (the host is present), and the cooldown map is capped to its most recent
+  // timestamps so long-running monitoring cannot grow these without bound (#128).
+  const missCounts: Record<string, number> = {};
+  for (const [ip, n] of Object.entries(state.missCounts)) {
+    if (n > 0) missCounts[ip] = n;
+  }
+  const fired = Object.entries(state.lastFired);
+  const kept = fired.length > maxTracked ? fired.slice(-maxTracked) : fired;
+  const lastFired: Record<string, number> = {};
+  for (const [k, t] of kept) lastFired[k] = t;
+  return { events, missCounts, lastFired };
 }
 
 // ---- persistence (localStorage, mirrors the app's other preferences) ----

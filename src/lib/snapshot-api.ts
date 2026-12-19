@@ -4,7 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { snapshotSummaryFromWire, snapshotFromWire, timelineFromWire } from "@/lib/wire";
 import { isTauri } from "@/lib/backend";
-import { demoLoadSnapshots, demoSaveSnapshot, demoLoadRetention, demoSaveRetention, computeTimelines, type Snapshot, type SnapshotSummary, type DeviceTimeline } from "@/lib/snapshots";
+import { demoLoadSnapshots, demoSaveSnapshot, demoDeleteSnapshot, demoLoadRetention, demoSaveRetention, computeTimelines, type Snapshot, type SnapshotSummary, type DeviceTimeline } from "@/lib/snapshots";
 
 // Re-export the pure API surface so consumers only import this module.
 export {
@@ -67,7 +67,9 @@ export async function deleteSnapshot(id: string): Promise<void> {
     await invoke("delete_snapshot", { id });
     return;
   }
-  localStorage.setItem("nsr-snapshots", JSON.stringify(demoLoadSnapshots().filter((s) => s.id !== id)));
+  // Single-source the demo key inside snapshots.ts and reuse its guarded load,
+  // instead of re-implementing storage with a duplicated literal here.
+  demoDeleteSnapshot(id);
 }
 
 export async function getRetention(): Promise<number> {
