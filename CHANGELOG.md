@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-19
+
 ### Fixed
 - **Release version gate (#121)**: `release.yml` now fails the build when the pushed tag disagrees with any version field (`package.json`, `Cargo.toml`, `Cargo.lock`, `tauri.conf.json`). This prevents a repeat of **v0.1.2, whose bundles shipped labeled 0.1.1** — the tag bumped only `package.json`, while tauri-action derives the bundle label from the Rust-side versions. All version fields are now aligned for the next release.
 - **macOS getifaddrs memory safety — mitigated, root cause still tracked (#140, #142, #143)**: raw sockaddr reads in the BSD IPv6 discovery backend are now bounded by each entry's declared `sa_len`, entries whose allocation is too small for their address family are skipped instead of over-read, and caller-chosen lifetimes were repaired so the module compiles on macOS runners. A diagnostic test walks the chain and reports each interface's name/`sa_len`/family. The macOS `cargo test` SIGSEGV nevertheless persists and stays open under **#140**; the macOS lane is advisory (see *Changed*), so it blocks neither merges nor releases.
