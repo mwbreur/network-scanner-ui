@@ -5,11 +5,9 @@
 // later. Retention is bounded and configurable; a missed schedule never
 // produces catch-up writes because snapshots are only written by real scans.
 
+use crate::HostInfo;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use tauri::Manager;
-
-use crate::HostInfo;
 
 /// Whether a scan finished normally, was stopped early, or errored out.
 /// Only `Complete` snapshots may be used as a diff baseline for removals —
@@ -79,11 +77,9 @@ pub fn snapshot_path(dir: &std::path::Path, id: &str) -> Result<PathBuf, String>
 
 /// Where snapshots live: <app-data>/snapshots/<id>.json.
 pub fn snapshots_dir(app: &tauri::AppHandle) -> PathBuf {
-    let base = app
-        .path()
-        .app_data_dir()
-        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
-    base.join("snapshots")
+    // #127: shared with state/scheduler paths — when the app-data resolver
+    // fails, the cwd fallback is logged loudly instead of silent.
+    crate::persistent_base_dir(app).join("snapshots")
 }
 
 /// Apply the retention cap: newest-first snapshots beyond the cap are dropped.
