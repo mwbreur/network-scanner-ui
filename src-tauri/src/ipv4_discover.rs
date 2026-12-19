@@ -375,19 +375,12 @@ pub(crate) fn valid_mask(mask: &[u8; 4]) -> bool {
 mod bsd {
     use super::AdapterV4;
     use std::net::Ipv4Addr;
+    // Shared FFI declaration (issue #140 dedup): one getifaddrs/freeifaddrs
+    // pair per crate build lives in unix_ifaddrs.
+    use crate::unix_ifaddrs::{IfAddrs, freeifaddrs, getifaddrs};
 
     // AF_INET is 2 on both Darwin/BSD and Linux glibc.
     const AF_INET_UNIX: u16 = 2;
-
-    #[repr(C)]
-    struct IfAddrs {
-        ifa_next: *mut IfAddrs,
-        ifa_name: *const std::os::raw::c_char,
-        ifa_addr: *const SockAddr,
-        ifa_netmask: *const SockAddr,
-        ifa_dstaddr: *const SockAddr,
-        ifa_data: *mut std::os::raw::c_void,
-    }
 
     #[repr(C)]
     struct SockAddr {
@@ -397,12 +390,6 @@ mod bsd {
         // Linux's and Darwin's sockaddr_in (Linux: port after family; Darwin:
         // sin_len/sin_family followed by port — same layout for our purposes).
         _rest: [u8; 14],
-    }
-
-    // Rust 2024 requires `unsafe extern` for extern blocks.
-    unsafe extern "C" {
-        fn getifaddrs(ifap: *mut *mut IfAddrs) -> std::os::raw::c_int;
-        fn freeifaddrs(ifa: *mut IfAddrs);
     }
 
     /// IPv4 bytes of a sockaddr_in at the given base pointer.
@@ -446,7 +433,7 @@ mod bsd {
                 };
                 continue;
             }
-            let family = unsafe { (*entry.ifa_addr).sa_family } as u16;
+            let family = unsafe { (*entry.ifa_addr.cast::<SockAddr>()).sa_family } as u16;
             if family == AF_INET_UNIX {
                 let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }
                     .to_string_lossy()
@@ -598,8 +585,8 @@ mod tests {
         let result = local_ip_via_route(Ipv4Addr::new(192, 0, 2, 1));
         // Whatever the machine's routing is, the function's contract holds:
         // either an address or None — no public dependency either way.
-        if result.is_some() {
-            assert!(!result.unwrap().is_unspecified());
+        if let Some(ip) = result {
+            assert!(!ip.is_unspecified());
         }
     }
 }

@@ -8,6 +8,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const RESOLV_CONF: &str = "/etc/resolv.conf";
+// Read only by the Linux ARP path; unreferenced on other targets.
+#[allow(dead_code)]
 const ARP_PROC: &str = "/proc/net/arp";
 const DNS_TIMEOUT: Duration = Duration::from_millis(600);
 
@@ -79,10 +81,11 @@ fn local_resolver() -> Option<Ipv4Addr> {
             .unwrap_or_default();
         for entry in crate::dns::resolvers_from_scutil(&output) {
             // Entries look like "192.168.1.1:53"; keep the first IPv4 one.
-            if let Some((host, _)) = entry.rsplit_once(':') {
-                if let Ok(ip) = host.parse::<Ipv4Addr>() {
-                    return Some(ip);
-                }
+            if let Some(ip) = entry
+                .rsplit_once(':')
+                .and_then(|(host, _)| host.parse::<Ipv4Addr>().ok())
+            {
+                return Some(ip);
             }
         }
     }

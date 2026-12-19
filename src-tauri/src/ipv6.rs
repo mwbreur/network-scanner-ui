@@ -612,6 +612,7 @@ mod tests {
         assert!(outcome.scanned <= outcome.total);
     }
 
+    #[test]
     fn cancelled_result_serializes_with_flag() {
         let json = serde_json::to_string(&crate::ScanResult {
             hosts: Default::default(),

@@ -4,7 +4,6 @@
 // verification — we want the cert even if it's self-signed/expired — and
 // reports subject, validity window and conservatively rounded days remaining.
 
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 

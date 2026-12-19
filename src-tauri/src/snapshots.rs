@@ -138,6 +138,9 @@ impl DeviceTimelineAccumulator {
 
 /// Compute appearance timelines from snapshot history. Cancelled snapshots
 /// count as observations; callers need not keep all full snapshots in RAM.
+// Production snapshots stream via DeviceTimelineAccumulator; helper kept for
+// whole-history callers and tests.
+#[allow(dead_code)]
 pub fn device_timelines(snapshots: &[Snapshot]) -> Vec<DeviceTimeline> {
     let mut accumulator = DeviceTimelineAccumulator::default();
     for snapshot in snapshots {

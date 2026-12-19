@@ -25,6 +25,8 @@ mod scheduler;
 mod snapshots;
 mod ssdp;
 mod tls;
+#[cfg(unix)]
+mod unix_ifaddrs;
 
 const PORTS_TO_SCAN: &[u16] = &[22, 80, 443, 445, 3389, 8080];
 const MAX_PORTS: usize = 256;
@@ -1238,7 +1240,7 @@ async fn discover_multicast(
         return Err("enable at least one discovery protocol (mDNS or SSDP)".into());
     }
     let listen_ms = timeout_ms.unwrap_or(DEFAULT_MULTICAST_LISTEN_MS);
-    if listen_ms < MIN_MULTICAST_LISTEN_MS || listen_ms > MAX_MULTICAST_LISTEN_MS {
+    if !(MIN_MULTICAST_LISTEN_MS..=MAX_MULTICAST_LISTEN_MS).contains(&listen_ms) {
         return Err(format!(
             "timeout-ms must be between {} and {}",
             MIN_MULTICAST_LISTEN_MS, MAX_MULTICAST_LISTEN_MS

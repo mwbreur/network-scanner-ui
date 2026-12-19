@@ -149,10 +149,7 @@ pub fn parse_mdns_records(packet: &[u8]) -> Option<Vec<MdnsRecord>> {
     for _ in 0..rr_total {
         let (name, next) = read_name(packet, pos)?;
         // Fixed RR tail: type(2) + class(2) + ttl(4) + rdlength(2) = 10 bytes.
-        if next
-            .checked_add(10)
-            .map_or(true, |tail| tail > packet.len())
-        {
+        if next.checked_add(10).is_none_or(|tail| tail > packet.len()) {
             return None;
         }
         let record_type = u16_at(packet, next)?;

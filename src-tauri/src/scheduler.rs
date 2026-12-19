@@ -17,7 +17,10 @@ use std::path::Path;
 pub const TIMER_NAME: &str = "network-scanner-schedule";
 #[allow(dead_code)]
 pub const LAUNCHD_LABEL: &str = "com.networkscanner.schedule";
+// Used by the Linux systemd registration path; unreferenced on other targets.
+#[allow(dead_code)]
 pub const SYSTEMD_SERVICE_UNIT: &str = "network-scanner-scan.service";
+#[allow(dead_code)]
 pub const SYSTEMD_TIMER_UNIT: &str = "network-scanner-scan.timer";
 
 // ---- Pure policy helpers (unit-testable on every host) ----
@@ -222,6 +225,8 @@ pub fn systemd_service_unit(invocation: &CompanionInvocation) -> Result<String, 
     ))
 }
 
+// Written by the Linux systemd registration path only.
+#[allow(dead_code)]
 pub fn systemd_timer_unit(hh: u8, mm: u8) -> String {
     format!(
         "[Unit]\nDescription=Network Scanner daily scan timer\n\n[Timer]\nOnCalendar=*-*-* {hh:02}:{mm:02}:00\nPersistent=true\nUnit=network-scanner-scan.service\n\n[Install]\nWantedBy=timers.target\n",
@@ -230,6 +235,8 @@ pub fn systemd_timer_unit(hh: u8, mm: u8) -> String {
 
 /// systemctl --user lifecycle verbs. enable+start installs and activates;
 /// stop+disable pauses without removing files (the UI toggle keeps both states).
+// Used by the Linux systemd register/unregister paths only.
+#[allow(dead_code)]
 pub fn systemctl_cmd(args: &[&str]) -> Vec<String> {
     let mut cmd = vec!["systemctl".into(), "--user".into()];
     for a in args {
@@ -245,6 +252,8 @@ pub fn systemctl_cmd(args: &[&str]) -> Vec<String> {
 /// refused rather than mangled because schtasks has no reliable escaping story;
 /// control characters are refused too (they survive argv-direct spawn and would
 /// corrupt the stored task definition). Each quoted segment survives the spawn.
+// Wired through the Windows schtasks path (and its tests); unreferenced elsewhere.
+#[allow(dead_code)]
 pub fn task_command_line(invocation: &CompanionInvocation) -> Result<String, String> {
     let parts =
         std::iter::once(invocation.exe.as_str()).chain(invocation.args.iter().map(|s| s.as_str()));
@@ -393,7 +402,7 @@ mod tests {
         inv.exe = "/opt/Network Scanner/network-scanner".into();
         let unit = systemd_service_unit(&inv).unwrap();
         assert!(unit.contains("ExecStart=\"/opt/Network Scanner/network-scanner\""));
-        let mut bad = CompanionInvocation {
+        let bad = CompanionInvocation {
             exe: "/usr/local/bin/network-scanner".into(),
             args: vec!["--scan".into(), "a\"b".into()],
         };
@@ -588,21 +597,21 @@ mod tests {
 
     #[test]
     fn wake_dedup_no_catchup_bursts() {
-        const window: i64 = 60_000;
+        const WINDOW: i64 = 60_000;
         let slot = 1_000_000_000_000i64;
         // Inside the window, never ran -> fire once.
-        assert!(should_run_wake(None, slot, slot + 10_000, window));
+        assert!(should_run_wake(None, slot, slot + 10_000, WINDOW));
         // Already ran this slot -> skip (no replay after wake/restart).
-        assert!(!should_run_wake(Some(slot), slot, slot + 10_000, window));
+        assert!(!should_run_wake(Some(slot), slot, slot + 10_000, WINDOW));
         // A newer run happened -> skip older slots too.
         assert!(!should_run_wake(
-            Some(slot + window),
+            Some(slot + WINDOW),
             slot,
             slot + 10_000,
-            window
+            WINDOW
         ));
         // Outside the window (before start / window expired) -> never.
-        assert!(!should_run_wake(None, slot, slot - 1, window));
-        assert!(!should_run_wake(None, slot, slot + window, window));
+        assert!(!should_run_wake(None, slot, slot - 1, WINDOW));
+        assert!(!should_run_wake(None, slot, slot + WINDOW, WINDOW));
     }
 }
