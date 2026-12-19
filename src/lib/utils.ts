@@ -61,8 +61,12 @@ export function getPortServiceName(port: number): string {
 }
 
 export function truncateBanner(banner: string, maxLength: number = 80): string {
-  if (banner.length <= maxLength) return banner;
-  return banner.substring(0, maxLength - 3) + '...';
+  const max = Math.max(0, Math.floor(maxLength));
+  if (banner.length <= max) return banner;
+  // The ellipsis must not overflow a tiny budget: below 3 chars there is no room
+  // for "...", so fall back to a plain hard slice of exactly `max` characters.
+  if (max < 3) return banner.slice(0, max);
+  return banner.slice(0, max - 3) + '...';
 }
 
 export function parseSubnet(ip: string): string {
