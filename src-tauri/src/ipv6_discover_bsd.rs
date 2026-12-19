@@ -104,7 +104,10 @@ fn sa_declared_len(addr: *const std::os::raw::c_void) -> Option<usize> {
 /// Leading `want` bytes of a sockaddr's storage, bounded by its declared
 /// sa_len. None when the pointer is null or the entry declares fewer than
 /// `want` bytes — callers skip the entry instead of over-reading it.
-fn bounded_sa_bytes(addr: *const std::os::raw::c_void, want: usize) -> Option<&[u8]> {
+// Caller-chosen lifetime: the bytes come from an external getifaddrs allocation
+// (mirrors std::slice::from_raw_parts<'a>), so the borrow outlives this call by
+// convention documented in the SAFETY note below.
+fn bounded_sa_bytes<'a>(addr: *const std::os::raw::c_void, want: usize) -> Option<&'a [u8]> {
     let declared = sa_declared_len(addr)?;
     if declared < want {
         return None;
@@ -117,7 +120,7 @@ fn bounded_sa_bytes(addr: *const std::os::raw::c_void, want: usize) -> Option<&[
 /// sizeof(sockaddr_in6) bytes of storage (issue #140). The caller must have
 /// verified the family byte is AF_INET6 first; sin6_addr sits at byte 8 in
 /// every dialect (issue #80), so the view itself is layout-independent.
-fn in6_view(addr: *const std::os::raw::c_void) -> Option<&SockAddrIn6> {
+fn in6_view<'a>(addr: *const std::os::raw::c_void) -> Option<&'a SockAddrIn6> {
     // Refuse entries declaring too little storage before any struct deref.
     bounded_sa_bytes(addr, std::mem::size_of::<SockAddrIn6>())?;
     // SAFETY: the bounded read above proved sizeof(sockaddr_in6) live bytes
