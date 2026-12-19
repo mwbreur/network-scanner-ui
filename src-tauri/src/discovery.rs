@@ -373,14 +373,22 @@ pub fn resolve_hostname(ip: Ipv4Addr) -> Option<String> {
 /// Windows and macOS fall back to parsing `arp -a` output. Both paths skip
 /// entries that never resolved (all-zero MAC) and lowercase normalised MACs.
 pub fn read_arp_macs() -> std::collections::HashMap<String, String> {
-    #[cfg(target_os = "linux")]
-    let content = std::fs::read_to_string(ARP_PROC).unwrap_or_default();
-    #[cfg(not(target_os = "linux"))]
-    let mut arp_cmd = std::process::Command::new("arp");
-    arp_cmd.arg("-a");
-    let content = match hide_console(arp_cmd).output() {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
-        _ => String::new(),
+    let content = {
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::read_to_string(ARP_PROC).unwrap_or_default()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut arp_cmd = std::process::Command::new("arp");
+            arp_cmd.arg("-a");
+            match hide_console(arp_cmd).output() {
+                Ok(out) if out.status.success() => {
+                    String::from_utf8_lossy(&out.stdout).into_owned()
+                }
+                _ => String::new(),
+            }
+        }
     };
     parse_arp_table(&content, cfg!(target_os = "linux"))
 }
