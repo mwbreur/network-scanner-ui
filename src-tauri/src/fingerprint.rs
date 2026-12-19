@@ -699,7 +699,7 @@ mod tests {
         let enc = encode_oid("1.3.18446744073709551615").unwrap();
         assert_eq!(enc[0], 43);
         assert!(
-            enc.len() >= 1 + 10,
+            enc.len() > 10,
             "u64 max needs up to 10 base-128 bytes, got {}",
             enc.len()
         );

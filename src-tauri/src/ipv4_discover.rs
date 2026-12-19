@@ -401,8 +401,13 @@ mod bsd {
 
     // Rust 2024 requires `unsafe extern` for extern blocks.
     unsafe extern "C" {
-        fn getifaddrs(ifap: *mut *mut IfAddrs) -> std::os::raw::c_int;
-        fn freeifaddrs(ifa: *mut IfAddrs);
+        // Distinct Rust names over the same C symbols as ipv6_discover_bsd's
+        // block (pointer args => identical ABI); keeps the two declarations
+        // from colliding as duplicate foreign items.
+        #[link_name = "getifaddrs"]
+        fn v4_getifaddrs(ifap: *mut *mut IfAddrs) -> std::os::raw::c_int;
+        #[link_name = "freeifaddrs"]
+        fn v4_freeifaddrs(ifa: *mut IfAddrs);
     }
 
     /// IPv4 bytes of a sockaddr_in at the given base pointer.
@@ -429,7 +434,7 @@ mod bsd {
     pub(super) fn enumerate() -> Vec<AdapterV4> {
         let mut list: *mut IfAddrs = std::ptr::null_mut();
         // SAFETY: getifaddrs writes one pointer; freeifaddrs below reclaims it.
-        let rc = unsafe { getifaddrs(&mut list) };
+        let rc = unsafe { v4_getifaddrs(&mut list) };
         if rc != 0 || list.is_null() {
             return Vec::new();
         }
@@ -478,7 +483,7 @@ mod bsd {
             };
         }
         // SAFETY: reclaim the chain exactly once after the walk finished.
-        unsafe { freeifaddrs(list) };
+        unsafe { v4_freeifaddrs(list) };
         found
     }
 }
@@ -598,8 +603,8 @@ mod tests {
         let result = local_ip_via_route(Ipv4Addr::new(192, 0, 2, 1));
         // Whatever the machine's routing is, the function's contract holds:
         // either an address or None — no public dependency either way.
-        if result.is_some() {
-            assert!(!result.unwrap().is_unspecified());
+        if let Some(ip) = result {
+            assert!(!ip.is_unspecified());
         }
     }
 }

@@ -26,6 +26,8 @@ fn resolver_endpoint(ip: &str) -> Option<String> {
 }
 
 /// Read up to two nameserver addresses from /etc/resolv.conf.
+// Called only from the Linux platform_resolvers(); unreferenced elsewhere.
+#[allow(dead_code)]
 pub fn resolvconf_servers() -> Vec<String> {
     let Ok(text) = std::fs::read_to_string("/etc/resolv.conf") else {
         return Vec::new();
