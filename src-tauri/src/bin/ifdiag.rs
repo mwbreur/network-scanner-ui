@@ -73,9 +73,10 @@ fn dump() {
 }
 
 fn main() {
-    if cfg!(any(target_os = "macos", target_os = "ios")) {
-        dump();
-    } else {
-        eprintln!("ifdiag: skipped on non-BSD host");
-    }
+    // Compile-time gate: dump() only exists on macOS/iOS targets; a runtime
+    // cfg! check here broke Windows/Linux cargo check (E0425).
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    dump();
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    eprintln!("ifdiag: skipped on non-BSD host");
 }
