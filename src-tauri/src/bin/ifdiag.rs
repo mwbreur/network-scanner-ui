@@ -65,7 +65,8 @@ fn dump() {
         if entry.ifa_next.is_null() {
             break;
         }
-        cur = Some(unsafe { entry.ifa_next });
+        // Field copy only; the deref above is where unsafety lives.
+        cur = Some(entry.ifa_next);
     }
     eprintln!("ifdiag: walk complete ({seen} entries)");
     out.flush().unwrap();
