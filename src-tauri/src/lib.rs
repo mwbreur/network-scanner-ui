@@ -1777,7 +1777,10 @@ async fn unregister_from_platform() -> Result<(), String> {
         scheduler::SYSTEMD_TIMER_UNIT,
     ]))
     .await?;
-    for unit in [scheduler::SYSTEMD_SERVICE_UNIT, scheduler::SYSTEMD_TIMER_UNIT] {
+    for unit in [
+        scheduler::SYSTEMD_SERVICE_UNIT,
+        scheduler::SYSTEMD_TIMER_UNIT,
+    ] {
         match std::fs::remove_file(user_dir.join(unit)) {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

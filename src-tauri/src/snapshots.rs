@@ -5,9 +5,9 @@
 // later. Retention is bounded and configurable; a missed schedule never
 // produces catch-up writes because snapshots are only written by real scans.
 
+use crate::HostInfo;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use crate::HostInfo;
 
 /// Whether a scan finished normally, was stopped early, or errored out.
 /// Only `Complete` snapshots may be used as a diff baseline for removals —
