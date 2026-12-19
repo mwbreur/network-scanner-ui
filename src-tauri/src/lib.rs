@@ -1729,7 +1729,7 @@ async fn register_with_platform(
 #[cfg(target_os = "macos")]
 async fn launchd_is_registered(uid: u32) -> Result<bool, String> {
     let cmd = scheduler::launchctl_print_cmd(uid);
-    let mut command = std::process::Command::new(&cmd[0]);
+    let mut command = crate::discovery::hide_console(std::process::Command::new(&cmd[0]));
     command.args(&cmd[1..]);
     let out = tokio::task::spawn_blocking(move || command.output())
         .await
@@ -1881,7 +1881,7 @@ async fn spawn_ok(cmd: &[String]) -> Result<(), String> {
     if cmd.is_empty() {
         return Err("empty command".to_string());
     }
-    let mut command = std::process::Command::new(&cmd[0]);
+    let mut command = crate::discovery::hide_console(std::process::Command::new(&cmd[0]));
     command.args(&cmd[1..]);
     let out = tokio::task::spawn_blocking(move || command.output())
         .await

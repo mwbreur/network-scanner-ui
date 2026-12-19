@@ -51,8 +51,19 @@ pub fn resolvconf_servers() -> Vec<String> {
 /// when that file yields nothing). macOS: `scutil --dns`. Windows: a real
 /// `ipconfig /all` run. This preserves VPN/split-DNS routing and never
 /// substitutes a public resolver (#41).
+/// Cached process-wide: enrichment runs one lookup per scanned host, and
+/// re-running `ipconfig /all` / `scutil --dns` per host flashed hundreds of
+/// console windows on Windows (field report). Resolvers do not change
+/// meaningfully within a session; a restart picks up network changes.
+static SYSTEM_RESOLVERS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 pub fn system_resolvers() -> Vec<String> {
-    let mut servers = platform_resolvers();
+    SYSTEM_RESOLVERS
+        .get_or_init(|| dedupe_resolvers(platform_resolvers()))
+        .clone()
+}
+
+fn dedupe_resolvers(servers: Vec<String>) -> Vec<String> {
+    let mut servers = servers;
     if servers.is_empty() && cfg!(target_os = "linux") {
         servers.push(LOCAL_STUB_RESOLVER.to_string());
     }
@@ -73,8 +84,9 @@ fn platform_resolvers() -> Vec<String> {
 
 #[cfg(target_os = "macos")]
 fn platform_resolvers() -> Vec<String> {
-    let output = std::process::Command::new("scutil")
-        .arg("--dns")
+    let mut command = crate::discovery::hide_console(std::process::Command::new("scutil"));
+    command.arg("--dns");
+    let output = command
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
@@ -83,8 +95,9 @@ fn platform_resolvers() -> Vec<String> {
 
 #[cfg(target_os = "windows")]
 fn platform_resolvers() -> Vec<String> {
-    let output = std::process::Command::new("ipconfig")
-        .arg("/all")
+    let mut command = crate::discovery::hide_console(std::process::Command::new("ipconfig"));
+    command.arg("/all");
+    let output = command
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();

@@ -11,6 +11,20 @@ const RESOLV_CONF: &str = "/etc/resolv.conf";
 // Read only by the Linux ARP path; unreferenced on other targets.
 #[allow(dead_code)]
 const ARP_PROC: &str = "/proc/net/arp";
+
+/// Spawn a tool without its console window (Windows field report: every
+/// `ipconfig` / `arp` spawn flashed a console; a scan spawned hundreds).
+/// No-op on other platforms.
+pub(crate) fn hide_console(cmd: std::process::Command) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        let mut cmd = cmd;
+        cmd.create_no_window();
+        return cmd;
+    }
+    #[cfg(not(windows))]
+    cmd
+}
 const DNS_TIMEOUT: Duration = Duration::from_millis(600);
 
 // Hosts file location differs per platform; /etc/hosts covers Linux and macOS,
@@ -92,8 +106,10 @@ fn local_resolver() -> Option<Ipv4Addr> {
     #[cfg(windows)]
     {
         // Read the machine's actual DNS configuration instead of a sample.
-        let output = std::process::Command::new("ipconfig")
-            .arg("/all")
+        let mut command = std::process::Command::new("ipconfig");
+        command.arg("/all");
+        command = hide_console(command);
+        let output = command
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default();
@@ -360,7 +376,7 @@ pub fn read_arp_macs() -> std::collections::HashMap<String, String> {
     #[cfg(target_os = "linux")]
     let content = std::fs::read_to_string(ARP_PROC).unwrap_or_default();
     #[cfg(not(target_os = "linux"))]
-    let content = match std::process::Command::new("arp").arg("-a").output() {
+    let content = match hide_console(std::process::Command::new("arp").arg("-a")).output() {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
         _ => String::new(),
     };
