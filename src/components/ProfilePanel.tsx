@@ -30,23 +30,43 @@ export function ProfilePanel({ open, defaultSubnet, onClose, onPickProfile }: Pr
   const [editingOriginal, setEditingOriginal] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
-      setProfiles(loadProfiles());
+      const loaded = loadProfiles();
+      setProfiles(loaded.profiles);
       setEditing(null);
       setEditingOriginal(null);
-      setError(null);
+      setError(loaded.error ?? null);
     }
   }, [open]);
+
+  // #129: move focus into the dialog on open and let Escape close it (the other
+  // panels already register Escape); the backdrop close stays mouse-only.
+  useEffect(() => {
+    if (!open) return;
+    dialogRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   const subnetForPreset = useMemo(() => defaultSubnet || "192.168.1.0/24", [defaultSubnet]);
 
   if (!open) return null;
 
-  const persist = (next: ScanProfile[]) => {
+  // #125: surface storage failures instead of silently losing profiles.
+  const persist = (next: ScanProfile[]): boolean => {
     setProfiles(next);
-    saveProfiles(next);
+    const result = saveProfiles(next);
+    if (!result.ok) {
+      setError(`Saved in memory but NOT to storage (${result.error}) — profiles will be lost on reload; use Export to keep them.`);
+      return false;
+    }
+    return true;
   };
 
   const saveEditing = () => {
@@ -63,14 +83,15 @@ export function ProfilePanel({ open, defaultSubnet, onClose, onPickProfile }: Pr
       setError(result.error);
       return;
     }
-    persist(result.profiles);
+    const ok = persist(result.profiles);
     setEditing(null);
     setEditingOriginal(null);
-    setError(null);
+    if (ok) setError(null);
   };
 
   const handleImport = (file: File) => {
     const reader = new FileReader();
+    reader.onerror = () => setError("Could not read the selected file");
     reader.onload = () => {
       const result = importProfilesJson(String(reader.result));
       if ("error" in result) {
@@ -79,8 +100,8 @@ export function ProfilePanel({ open, defaultSubnet, onClose, onPickProfile }: Pr
       }
       // Merge: imported profiles replace same-named local ones.
       const names = new Set(result.profiles.map((p) => p.name));
-      persist([...profiles.filter((p) => !names.has(p.name)), ...result.profiles]);
-      setError(null);
+      const ok = persist([...profiles.filter((p) => !names.has(p.name)), ...result.profiles]);
+      if (ok) setError(null);
     };
     reader.readAsText(file);
   };
@@ -97,7 +118,7 @@ export function ProfilePanel({ open, defaultSubnet, onClose, onPickProfile }: Pr
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
-      <div className="w-full max-w-lg rounded-lg border border-border bg-card p-6 shadow-xl" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Scan profiles">
+      <div ref={dialogRef} tabIndex={-1} aria-modal="true" className="w-full max-w-lg rounded-lg border border-border bg-card p-6 shadow-xl focus:outline-none" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Scan profiles">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-semibold">Scan profiles</h2>
           <div className="flex gap-2">

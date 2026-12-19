@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { wakeOnLan } from "@/lib/backend";
 import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
@@ -67,6 +67,47 @@ function WakeOnLanButton({ mac }: { mac: string }) {
 // so it follows the device even when its IP changes via DHCP.
 const inputClass = "rounded border border-border bg-background px-2 py-1.5 text-xs text-foreground";
 
+/** #125: clipboard copy with failure handling and transient feedback. */
+function CopyButton({ banner, className, mode }: { banner: string; className: string; mode: "icon" | "text" }) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+  }, []);
+  const copy = () => {
+    void navigator.clipboard
+      .writeText(banner)
+      .then(() => setState("copied"))
+      .catch(() => setState("failed"));
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      timer.current = null;
+      setState("idle");
+    }, 1500);
+  };
+  const label = state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : "Copy banner";
+  if (mode === "text") {
+    return (
+      <button className={className} onClick={copy}>
+        {state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : "Copy"}
+      </button>
+    );
+  }
+  return (
+    <button className={className} onClick={copy} title={label} aria-label={label}>
+      {state === "copied" ? (
+        <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 6L9 17l-5-5" />
+        </svg>
+      ) : (
+        <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+        </svg>
+      )}
+    </button>
+  );
+}
+
 function DeviceIdentitySection({ host }: { host: HostState }) {
   const identity = resolveDeviceIdentity(host.info, host.ip);
   const record = loadDeviceRegistry()[identity.key];
@@ -74,11 +115,21 @@ function DeviceIdentitySection({ host }: { host: HostState }) {
   const [displayName, setDisplayName] = useState(existing?.displayName ?? "");
   const [deviceType, setDeviceType] = useState(existing?.deviceType ?? "");
   const [flash, setFlash] = useState(false);
+  // #125: track the flash timer so rapid re-saves don't stack timeouts and
+  // unmount never leaves a dangling timer firing setState.
+  const flashTimer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (flashTimer.current !== null) window.clearTimeout(flashTimer.current);
+  }, []);
 
   const save = () => {
     saveDeviceAnnotation(identity.key, { displayName, deviceType });
     setFlash(true);
-    window.setTimeout(() => setFlash(false), 1500);
+    if (flashTimer.current !== null) window.clearTimeout(flashTimer.current);
+    flashTimer.current = window.setTimeout(() => {
+      flashTimer.current = null;
+      setFlash(false);
+    }, 1500);
   };
 
   const confidenceLabel =
@@ -237,27 +288,22 @@ export function HostDetail({ host, discoveredVia }: HostDetailProps) {
                             </p>
                           </div>
                         </div>
-                        <button
+                        <CopyButton
+                          banner={banner}
                           className="shrink-0 text-muted-foreground hover:text-foreground transition-colors"
-                          onClick={() => navigator.clipboard.writeText(banner)}
-                          title="Copy banner"
-                        >
-                          <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                          </svg>
-                        </button>
+                          mode="icon"
+                        />
                       </div>
                       
                       {banner !== 'No banner captured' && banner !== 'Connected (No structural banner returned)' && banner !== 'Connected (Probe response timeout)' && (
                         <div className="mt-3 rounded bg-secondary/50 p-3 border border-border">
                           <div className="flex items-center justify-between mb-2">
                             <span className="text-xs font-medium text-muted-foreground">Raw Banner</span>
-                            <button
+                            <CopyButton
+                              banner={banner}
                               className="text-xs text-primary hover:underline"
-                              onClick={() => navigator.clipboard.writeText(banner)}
-                            >
-                              Copy
-                            </button>
+                              mode="text"
+                            />
                           </div>
                           <pre className="text-xs font-mono text-muted-foreground whitespace-pre-wrap break-words max-h-32 overflow-auto">
                             {banner}

@@ -127,22 +127,28 @@ export function presetStandardInventory(targets: string[]): ScanProfile {
 
 // ---- storage ----
 
-export function loadProfiles(): ScanProfile[] {
+export function loadProfiles(): { profiles: ScanProfile[]; error?: string } {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
+    if (!raw) return { profiles: [] };
     const parsed = JSON.parse(raw) as ProfileFile;
-    return Array.isArray(parsed.profiles) ? parsed.profiles : [];
+    if (!Array.isArray(parsed.profiles)) {
+      return { profiles: [], error: "Stored profile data is unreadable — starting with none" };
+    }
+    return { profiles: parsed.profiles };
   } catch {
-    return [];
+    return { profiles: [], error: "Stored profile data could not be read — starting with none" };
   }
 }
 
-export function saveProfiles(profiles: ScanProfile[]): void {
+export function saveProfiles(profiles: ScanProfile[]): { ok: true } | { ok: false; error: string } {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ schemaVersion: PROFILE_SCHEMA_VERSION, profiles } satisfies ProfileFile));
-  } catch {
-    // storage unavailable — profiles are best-effort
+    return { ok: true };
+  } catch (err) {
+    // Storage unavailable (quota exceeded, private browsing, disabled): report
+    // so the UI can warn instead of silently losing the profiles (#125).
+    return { ok: false, error: err instanceof Error ? err.message : "storage unavailable" };
   }
 }
 

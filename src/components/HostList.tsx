@@ -19,14 +19,24 @@ function HostCard({ host, isSelected, onClick }: HostCardProps) {
   
   return (
     <div
+      role="button"
+      tabIndex={0}
+      aria-pressed={isSelected}
       className={cn(
         "group relative w-full cursor-pointer transition-all duration-200",
         "rounded-lg border p-4",
         "bg-card border-border",
         "hover:bg-card\/75 hover:border-border",
+        "focus:outline-none focus-visible:ring-2 focus-visible:ring-primary",
         isSelected && "bg-primary/10 border-primary/30"
       )}
       onClick={onClick}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClick();
+        }
+      }}
     >
       <div className="flex items-start gap-3">
         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10">

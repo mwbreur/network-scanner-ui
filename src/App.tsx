@@ -82,9 +82,17 @@ function App() {
 
   // OS-native scheduled scan registration state (issue #70); null = loading.
   const [osScheduler, setOsScheduler] = useState<OsSchedulerStatus | null>(null);
+  // #125: a failed scheduler-status load must be distinguishable from "still loading".
+  const [schedulerError, setSchedulerError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
-    void fetchSchedulerStatus().then((s) => { if (!cancelled) setOsScheduler(s); });
+    // #125: surface a failure instead of leaving "Checking scheduler…" forever.
+    void fetchSchedulerStatus()
+      .then((s) => { if (!cancelled) setOsScheduler(s); })
+      .catch((err) => {
+        console.error("scheduler status failed", err);
+        if (!cancelled) setSchedulerError(String(err));
+      });
     return () => { cancelled = true; };
   }, []);
 
@@ -171,6 +179,8 @@ function App() {
     const loadSavedState = async () => {
       try {
         const saved = await getSavedState();
+        // #125: don't let a slow cache load overwrite a scan that already started.
+        if (scanGenRef.current !== 0) return;
         if (saved && Object.keys(saved).length > 0) {
           previousHostsRef.current = saved;
           setBaselineMap(saved);
@@ -242,6 +252,8 @@ function App() {
       // simulated engine in browser demo mode — same callback either way.
       const result = await runScan(
         (progress) => {
+          // #125: skip superseded scans and late events from a stopped scan.
+          if (generation !== scanGenRef.current || cancelledScanRef.current) return;
           setState(prev => ({
             ...prev,
             scanProgress: progress,
@@ -267,7 +279,11 @@ function App() {
             const profile = scanOptionsRef.current;
             const v6 = await scanIpv6Prefix(
               selectedPrefix.prefix,
-              (progress) => setState((prev) => ({ ...prev, scanProgress: progress })),
+              // #125: skip superseded scans and late events from a stopped scan.
+              (progress) => {
+                if (generation !== scanGenRef.current || cancelledScanRef.current) return;
+                setState((prev) => ({ ...prev, scanProgress: progress }));
+              },
               profile.ports,
               selectedPrefix.interface,
               profile.timeoutMs,
@@ -536,8 +552,10 @@ function App() {
             {(['details', 'topology'] as const).map(v => (
               <button
                 key={v}
+                id={`tab-${v}`}
                 role="tab"
                 aria-selected={rightView === v}
+                aria-controls={`panel-${v}`}
                 onClick={() => setRightView(v)}
                 className={cn("rounded-md px-3 py-1 text-sm capitalize",
                   rightView === v ? "bg-accent font-medium" : "text-muted-foreground hover:text-foreground")}
@@ -547,22 +565,26 @@ function App() {
             ))}
           </div>
           {rightView === 'details' ? (
-            <HostDetail host={selectedHost} discoveredVia={discoverySources[selectedHost?.ip ?? ""]} />
+            <div role="tabpanel" id="panel-details" aria-labelledby="tab-details" className="flex-1 flex flex-col min-w-0 min-h-0">
+              <HostDetail host={selectedHost} discoveredVia={discoverySources[selectedHost?.ip ?? ""]} />
+            </div>
           ) : (
-            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">Loading topology…</div>}>
-              <TopologyView
-                hosts={hosts}
-                localIp={scanResult?.localIp || null}
-                selectedIp={selectedHost?.ip ?? null}
-                onSelectHost={handleSelectHost}
-              />
-            </Suspense>
+            <div role="tabpanel" id="panel-topology" aria-labelledby="tab-topology" className="flex-1 flex flex-col min-w-0 min-h-0">
+              <Suspense fallback={<div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">Loading topology…</div>}>
+                <TopologyView
+                  hosts={hosts}
+                  localIp={scanResult?.localIp || null}
+                  selectedIp={selectedHost?.ip ?? null}
+                  onSelectHost={handleSelectHost}
+                />
+              </Suspense>
+            </div>
           )}
         </div>
       </div>
       
       {scanSummary && (
-        <div className="fixed bottom-20 left-4 z-50 w-80 max-w-[calc(100vw-2rem)]">
+        <div role="status" aria-live="polite" className="fixed bottom-20 left-4 z-50 w-80 max-w-[calc(100vw-2rem)]">
           <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-4 shadow-lg animate-slide-up dark:bg-emerald-500/15">
             <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
               <svg className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -591,7 +613,7 @@ function App() {
 
       {/* Issue #40: skipped scheduled runs are surfaced, never silent. */}
       {scheduleNotice && (
-        <div className="fixed bottom-40 left-4 z-50 w-80 max-w-[calc(100vw-2rem)]">
+        <div role="status" aria-live="polite" className="fixed bottom-40 left-4 z-50 w-80 max-w-[calc(100vw-2rem)]">
           <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 shadow-lg animate-slide-up dark:bg-amber-500/15">
             <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
               <svg className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -614,7 +636,7 @@ function App() {
       )}
 
       {error && (
-        <div className="fixed bottom-20 left-4 right-4 z-50 md:left-auto md:right-4 md:w-96">
+        <div role="alert" aria-live="assertive" className="fixed bottom-20 left-4 right-4 z-50 md:left-auto md:right-4 md:w-96">
           <div className="rounded-lg border border-destructive bg-destructive/10 p-4 text-destructive-foreground shadow-lg animate-slide-up">
             <div className="flex items-center gap-2">
               <svg className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -638,6 +660,7 @@ function App() {
         initialMdns={Boolean(scanOptions.mdns)}
         initialSsdp={Boolean(scanOptions.ssdp)}
         schedulerStatus={osScheduler}
+        schedulerError={schedulerError}
         onSchedulerToggle={handleSchedulerToggle}
         onClose={() => setSettingsOpen(false)}
         onSave={updateScanOptions}
