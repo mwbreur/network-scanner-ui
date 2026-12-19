@@ -579,7 +579,7 @@ mod tests {
     #[tokio::test]
     async fn scan_prefix_stop_midflight_flags_cancelled_with_partial_results() {
         // fd7e::/64 has no reachable hosts on the test box, so probes all fail
-        // fast; the stop predicate flips true on its second poll so shutdown
+        // fast; the stop predicate flips true on its second poll so the abort
         // engages while tasks are still queued — the outcome must be classified
         // cancelled even when zero hosts responded.
         let outcome = crate::ipv6::scan_prefix(
@@ -722,14 +722,17 @@ pub async fn scan_prefix(
             }
             _ = stop_tick.tick() => {
                 if should_stop() {
-                    tasks.shutdown().await;
+                    // Abort, don't drain (#122): shutdown() would let every
+                    // queued probe+PTR job run to completion after Stop.
+                    // Aborted tasks surface as Err below and are dropped.
+                    tasks.abort_all();
                     cancelled = true;
                     break;
                 }
             }
         }
     }
-    // Anything that finished before shutdown took effect still counts.
+    // Anything that finished before the abort took effect still counts.
     while let Some(joined) = tasks.join_next().await {
         if let Ok(Some((key, info))) = joined {
             found.push((key, info));

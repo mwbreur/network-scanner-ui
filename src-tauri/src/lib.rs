@@ -116,10 +116,10 @@ pub struct ScanResult {
     pub total_scanned: usize,
     pub subnet: String,
     pub local_ip: String,
-    /// Issue #56: an IPv6 sweep interrupted by Stop still returns the partial
-    /// results it collected; this flag lets the UI classify them as cancelled.
-    #[serde(default)]
-    pub cancelled: bool,
+    /// An interrupted scan (IPv4 Stop, issue #122; IPv6 sweep Stop, issue
+    /// #56) returns its partial results instead of failing, so this flag
+    /// lets the UI classify them as cancelled rather than an error.
+    cancelled: bool,
 }
 
 /// Result of one IPv6 prefix sweep: partial results carry `cancelled` so the
@@ -587,8 +587,11 @@ async fn start_scan(
                         };
                         let _ = app.emit("scan-progress", progress);
                     }
-                    Some(Err(_)) => {
+                    Some(Err(e)) => {
+                        // #123: a panicked host task must not vanish silently.
+                        // Count it so progress keeps moving, and log it.
                         completed += 1;
+                        eprintln!("host scan task failed: {e}");
                     }
                     None => {}
                 }
@@ -779,7 +782,13 @@ async fn start_scan(
     };
     let _ = app.emit("scan-progress", final_progress);
 
-    let mut scan_state = state.lock().map_err(|e| e.to_string())?;
+    // #123: recover from a poisoned mutex. The old code returned Err here
+    // (before resetting is_scanning), so an earlier panic while holding the
+    // lock would leave the scanner busy forever and wedge every future scan.
+    let mut scan_state = match state.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
     scan_state.is_scanning = false;
     scan_state.should_stop = false;
     drop(scan_state);
@@ -790,13 +799,19 @@ async fn start_scan(
         total_scanned: completed,
         subnet,
         local_ip: local_ip.to_string(),
-        cancelled: false, // IPv4 path has no prefix-sweep cancel classification
+        // #122: a user-stopped IPv4 scan is classified cancelled, matching
+        // the IPv6 path's behaviour.
+        cancelled: stopped,
     })
 }
 
 #[tauri::command]
 async fn stop_scan(state: State<'_, ScanStateMutex>) -> Result<(), String> {
-    let mut scan_state = state.lock().map_err(|e| e.to_string())?;
+    // #123: a poisoned mutex must not make Stop unreachable.
+    let mut scan_state = match state.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
     scan_state.should_stop = true;
     // Issue #117: remember this as a whole-scan cancellation, not just a
     // current-phase signal — later IPv6 prefixes must not clear it.
@@ -1346,9 +1361,9 @@ pub fn run() {
 ///
 /// At most `limit` jobs do work at once; the rest park on the semaphore.
 /// While jobs run, `stopped` is polled every 50 ms: once it reports the scan
-/// was cancelled, queued tasks are shut down instead of continuing. Results
-/// from cancelled or panicked jobs are dropped, so partial enrichment
-/// failures never fail the scan.
+/// was cancelled, queued tasks are aborted instead of continuing (#122).
+/// Results from cancelled or panicked jobs are dropped, so partial
+/// enrichment failures never fail the scan.
 async fn bounded_enrich<T, R: Send + 'static>(
     items: Vec<T>,
     limit: usize,
@@ -1377,13 +1392,18 @@ async fn bounded_enrich<T, R: Send + 'static>(
             },
             _ = stop_tick.tick() => {
                 if stopped() {
-                    tasks.shutdown().await;
+                    // Abort, don't drain (#122): shutdown() would let every
+                    // queued job — the ones parked on the semaphore — run to
+                    // completion after Stop. Aborted tasks surface as Err and
+                    // are dropped by the collect loops below; partial results
+                    // survive.
+                    tasks.abort_all();
                     break;
                 }
             }
         }
     }
-    // Collect anything that finished before shutdown took effect.
+    // Collect anything that finished before the abort took effect.
     while let Some(joined) = tasks.join_next().await {
         if let Ok(Ok(value)) = joined {
             results.push(value);
