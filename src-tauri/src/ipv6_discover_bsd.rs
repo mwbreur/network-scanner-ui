@@ -259,6 +259,7 @@ mod tests {
         // when the test binary dies. Serial CI (--test-threads=1) then pins
         // the exact interface that faults.
         let mut list: *mut IfAddrs = std::ptr::null_mut();
+        eprintln!("diag: about to call getifaddrs");
         let rc = unsafe { getifaddrs(&mut list) };
         // Round 3: trace EVERY step — whichever line is the last one seen in
         // CI pins the faulting operation exactly (the previous round proved
