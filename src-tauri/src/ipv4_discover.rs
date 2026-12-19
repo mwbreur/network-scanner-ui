@@ -375,19 +375,12 @@ pub(crate) fn valid_mask(mask: &[u8; 4]) -> bool {
 mod bsd {
     use super::AdapterV4;
     use std::net::Ipv4Addr;
+    // Shared FFI declaration (issue #140 dedup): one getifaddrs/freeifaddrs
+    // pair per crate build lives in unix_ifaddrs.
+    use crate::unix_ifaddrs::{IfAddrs, freeifaddrs, getifaddrs};
 
     // AF_INET is 2 on both Darwin/BSD and Linux glibc.
     const AF_INET_UNIX: u16 = 2;
-
-    #[repr(C)]
-    struct IfAddrs {
-        ifa_next: *mut IfAddrs,
-        ifa_name: *const std::os::raw::c_char,
-        ifa_addr: *const SockAddr,
-        ifa_netmask: *const SockAddr,
-        ifa_dstaddr: *const SockAddr,
-        ifa_data: *mut std::os::raw::c_void,
-    }
 
     #[repr(C)]
     struct SockAddr {
@@ -397,17 +390,6 @@ mod bsd {
         // Linux's and Darwin's sockaddr_in (Linux: port after family; Darwin:
         // sin_len/sin_family followed by port — same layout for our purposes).
         _rest: [u8; 14],
-    }
-
-    // Rust 2024 requires `unsafe extern` for extern blocks.
-    unsafe extern "C" {
-        // Distinct Rust names over the same C symbols as ipv6_discover_bsd's
-        // block (pointer args => identical ABI); keeps the two declarations
-        // from colliding as duplicate foreign items.
-        #[link_name = "getifaddrs"]
-        fn v4_getifaddrs(ifap: *mut *mut IfAddrs) -> std::os::raw::c_int;
-        #[link_name = "freeifaddrs"]
-        fn v4_freeifaddrs(ifa: *mut IfAddrs);
     }
 
     /// IPv4 bytes of a sockaddr_in at the given base pointer.
@@ -434,7 +416,7 @@ mod bsd {
     pub(super) fn enumerate() -> Vec<AdapterV4> {
         let mut list: *mut IfAddrs = std::ptr::null_mut();
         // SAFETY: getifaddrs writes one pointer; freeifaddrs below reclaims it.
-        let rc = unsafe { v4_getifaddrs(&mut list) };
+        let rc = unsafe { getifaddrs(&mut list) };
         if rc != 0 || list.is_null() {
             return Vec::new();
         }
@@ -451,7 +433,7 @@ mod bsd {
                 };
                 continue;
             }
-            let family = unsafe { (*entry.ifa_addr).sa_family } as u16;
+            let family = unsafe { (*entry.ifa_addr.cast::<SockAddr>()).sa_family } as u16;
             if family == AF_INET_UNIX {
                 let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }
                     .to_string_lossy()
@@ -483,7 +465,7 @@ mod bsd {
             };
         }
         // SAFETY: reclaim the chain exactly once after the walk finished.
-        unsafe { v4_freeifaddrs(list) };
+        unsafe { freeifaddrs(list) };
         found
     }
 }

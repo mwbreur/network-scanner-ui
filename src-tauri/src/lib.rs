@@ -25,6 +25,8 @@ mod scheduler;
 mod snapshots;
 mod ssdp;
 mod tls;
+#[cfg(unix)]
+mod unix_ifaddrs;
 
 const PORTS_TO_SCAN: &[u16] = &[22, 80, 443, 445, 3389, 8080];
 const MAX_PORTS: usize = 256;

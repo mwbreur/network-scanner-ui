@@ -32,20 +32,12 @@ use crate::ipv6::DiscoveredPrefix;
 use crate::ipv6_discover::{
     SA_FAMILY_OFFSET, build_prefix, dedupe_by_interface, family_at, prefix_len_from_mask,
 };
+// Shared FFI declaration (issue #140 dedup): one getifaddrs/freeifaddrs pair
+// per crate build lives in unix_ifaddrs; only the BSD-specific
+// if_nametoindex stays local below.
+use crate::unix_ifaddrs::{IfAddrs, freeifaddrs, getifaddrs};
 
 const AF_INET6: u16 = 30; // Darwin/BSD socket family for IPv6
-
-#[repr(C)]
-struct IfAddrs {
-    ifa_next: *mut IfAddrs,
-    ifa_name: *const std::os::raw::c_char,
-    // Generic sockaddr storage; the dialect-specific views below decide how
-    // the bytes are interpreted (issue #80).
-    ifa_addr: *const std::os::raw::c_void,
-    ifa_netmask: *const std::os::raw::c_void,
-    ifa_dstaddr: *const std::os::raw::c_void,
-    ifa_data: *mut std::os::raw::c_void,
-}
 
 /// Platform-gated sockaddr_in6 view (issue #80). The Darwin header orders the
 /// fields as written here; other BSD dialects may permute the two leading
@@ -63,8 +55,6 @@ struct SockAddrIn6 {
 
 // Rust 2024 requires `unsafe extern` for extern blocks.
 unsafe extern "C" {
-    fn getifaddrs(ifap: *mut *mut IfAddrs) -> std::os::raw::c_int;
-    fn freeifaddrs(ifa: *mut IfAddrs);
     // Prefixed name: the safe wrapper below is called `if_nametoindex` too,
     // and both would land in the same value namespace otherwise.
     #[link_name = "if_nametoindex"]
