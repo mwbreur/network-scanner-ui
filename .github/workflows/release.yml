@@ -9,6 +9,15 @@ name: Release
 #
 # Note: builds are unsigned — no code-signing or notarization secrets are
 # configured yet, and macos-latest targets the runner's native architecture.
+#
+# To finish code signing / notarization (#148), these repo secrets are needed:
+#   macOS:   APPLE_ID, APPLE_PASSWORD (app-specific), APPLE_TEAM_ID plus a
+#            Developer ID Application certificate in the keychain — wired via
+#            tauri-action's signing env for the dmg/AppImage legs.
+#   Windows: a Trusted Signing / Azure sign-in credential (or sigstore) for
+#            the msi/exe-setup legs.
+# Until those secrets exist, every release ships a SHA256SUMS.txt integrity
+# manifest so consumers can verify bundle authenticity by hash.
 
 on:
   push:
@@ -159,3 +168,25 @@ jobs:
               echo "> macOS bundle did not succeed (best-effort). The release is still published with the Linux/Windows bundles."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Issue #148: publish a SHA256 integrity manifest alongside the bundles so
+  # anyone can verify what they download even while builds stay unsigned.
+  checksums:
+    name: Integrity manifest
+    needs: [bundle, bundle-macos]
+    if: startsWith(github.ref, 'refs/tags/') && needs.bundle.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Hash every uploaded asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          mkdir -p assets && cd assets
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -p '*'
+          rm -f SHA256SUMS.txt
+          sha256sum ./* | sed 's|\./||' > ../SHA256SUMS.txt
+          cd ..
+          gh release upload "$tag" SHA256SUMS.txt -R "$GITHUB_REPOSITORY" --clobber
+          cat SHA256SUMS.txt
