@@ -221,11 +221,13 @@ mod tests {
     fn bounded_bytes_gates_null_and_edge_crossing_pointers() {
         let buf = vec![1u8, 2, 3, 4];
         assert!(bounded_bytes(std::ptr::null(), 1, &buf).is_none());
+        // SAFETY: offsets stay within the 4-byte vec; this is test code.
+        let at1 = unsafe { buf.as_ptr().add(1) };
         // Inside range: exact tail borrow.
-        let tail = bounded_bytes(buf.as_ptr().add(1), 3, &buf).unwrap();
+        let tail = bounded_bytes(at1, 3, &buf).unwrap();
         assert_eq!(tail, &[2, 3, 4]);
         // Range crossing the end: rejected.
-        assert!(bounded_bytes(buf.as_ptr().add(1), 4, &buf).is_none());
+        assert!(bounded_bytes(at1, 4, &buf).is_none());
         // Pointer from a foreign allocation: rejected.
         let other = vec![9u8; 4];
         assert!(bounded_bytes(other.as_ptr(), 2, &buf).is_none());
