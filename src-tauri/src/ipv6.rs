@@ -92,8 +92,8 @@ pub fn classify_prefix(addr: Ipv6Addr) -> &'static str {
 pub fn enumerate_prefix(addr: Ipv6Addr, len: u8) -> Vec<Ipv6Addr> {
     // saturating_sub keeps out-of-range lengths (issue #82) from underflowing
     // the subtraction; they clamp to single-address enumeration like /128.
-    let cap = (1u128 << 128u32.saturating_sub(u32::from(len)).min(64))
-        .min(MAX_PREFIX_ADDRS as u128);
+    let cap =
+        (1u128 << 128u32.saturating_sub(u32::from(len)).min(64)).min(MAX_PREFIX_ADDRS as u128);
     // Normalize: mask off host bits so enumeration always starts at the
     // network address ("fd00::1/64" scans fd00:: first, not fd00::1).
     // The shift must use wrapping arithmetic: /64 means shifting by 64, and
@@ -437,7 +437,10 @@ mod tests {
         assert_eq!(mask_addr(u, 255), u);
         // Enumeration clamps identically: /129 yields just the address itself.
         assert_eq!(enumerate_prefix(addr, 129), vec![addr]);
-        assert_eq!(sample_range(addr, 200), (addr.to_string(), addr.to_string()));
+        assert_eq!(
+            sample_range(addr, 200),
+            (addr.to_string(), addr.to_string())
+        );
         // In-range sanity: /126 enumerates exactly four hosts.
         assert_eq!(enumerate_prefix("fd00::".parse().unwrap(), 126).len(), 4);
     }
@@ -551,7 +554,11 @@ mod tests {
     fn clamp_concurrency_bounds_and_default() {
         assert_eq!(clamp_concurrency(None), crate::MAX_CONCURRENT_HOSTS);
         assert_eq!(clamp_concurrency(Some(0)), 1, "zero clamps up to 1");
-        assert_eq!(clamp_concurrency(Some(200)), crate::profiles::MAX_CONCURRENCY, "hard ceiling");
+        assert_eq!(
+            clamp_concurrency(Some(200)),
+            crate::profiles::MAX_CONCURRENCY,
+            "hard ceiling"
+        );
         assert_eq!(clamp_concurrency(Some(16)), 16);
     }
 
@@ -597,7 +604,10 @@ mod tests {
         )
         .await
         .expect("midflight stop returns partial result, not Err");
-        assert!(outcome.cancelled, "interrupted sweep must be classified cancelled");
+        assert!(
+            outcome.cancelled,
+            "interrupted sweep must be classified cancelled"
+        );
         assert!(outcome.total > 0, "enumeration produced candidates");
         assert!(outcome.scanned <= outcome.total);
     }
@@ -612,9 +622,11 @@ mod tests {
             cancelled: true,
         })
         .expect("serialize");
-        assert!(json.contains("\"cancelled\":true"), "flag must serialize: {json}");
+        assert!(
+            json.contains("\"cancelled\":true"),
+            "flag must serialize: {json}"
+        );
     }
-
 }
 
 /// Scan one IPv6 prefix: enumerate up to the cap, TCP-probe every port with a
@@ -875,10 +887,11 @@ async fn reverse_lookup(addr: Ipv6Addr, timeout_ms: u64) -> Option<String> {
     Some(ptr.unwrap_or(name))
 }
 
-
 /// Defensive clamp for concurrency widths: callers that bypass command
 /// validation still get a bounded semaphore (1..=profiles::MAX_CONCURRENCY),
 /// defaulting to MAX_CONCURRENT_HOSTS.
 fn clamp_concurrency(value: Option<usize>) -> usize {
-    value.map(|v| v.clamp(1, crate::profiles::MAX_CONCURRENCY)).unwrap_or(crate::MAX_CONCURRENT_HOSTS)
+    value
+        .map(|v| v.clamp(1, crate::profiles::MAX_CONCURRENCY))
+        .unwrap_or(crate::MAX_CONCURRENT_HOSTS)
 }

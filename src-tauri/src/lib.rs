@@ -9,11 +9,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 mod companion;
-mod scheduler;
 mod discovery;
 mod dns;
-mod mdns;
-mod ssdp;
 mod fingerprint;
 mod ipv4_discover;
 mod ipv6;
@@ -22,8 +19,11 @@ mod ipv6_discover;
 mod ipv6_discover_bsd;
 #[cfg(windows)]
 mod ipv6_discover_windows;
+mod mdns;
 mod profiles;
+mod scheduler;
 mod snapshots;
+mod ssdp;
 mod tls;
 
 const PORTS_TO_SCAN: &[u16] = &[22, 80, 443, 445, 3389, 8080];
@@ -147,8 +147,8 @@ struct ScanState {
     is_scanning: bool,
     /// IPv6 sweep phase is active (separate from the IPv4 is_scanning flag so a
     /// Stop during IPv6 can be observed and double runs rejected).
-   ipv6_scanning: bool,
-   should_stop: bool,
+    ipv6_scanning: bool,
+    should_stop: bool,
     /// Issue #117: whole-scan cancellation token. Set by stop_scan and never
     /// cleared by later IPv6 prefix invocations — only a fresh IPv4 scan launch
     /// resets it, mirroring the frontend's cancelledScanRef semantics.
@@ -197,21 +197,36 @@ mod v6_start_gate_tests {
 
     #[test]
     fn clean_state_starts_the_sweep() {
-        assert_eq!(v6_start_decision(false, false, false), V6StartDecision::Start);
+        assert_eq!(
+            v6_start_decision(false, false, false),
+            V6StartDecision::Start
+        );
     }
 
     #[test]
     fn busy_phases_refuse_regardless_of_stop_token() {
-        assert_eq!(v6_start_decision(true, false, false), V6StartDecision::RefuseBusy);
-        assert_eq!(v6_start_decision(false, true, false), V6StartDecision::RefuseBusy);
-        assert_eq!(v6_start_decision(false, true, true), V6StartDecision::RefuseBusy);
+        assert_eq!(
+            v6_start_decision(true, false, false),
+            V6StartDecision::RefuseBusy
+        );
+        assert_eq!(
+            v6_start_decision(false, true, false),
+            V6StartDecision::RefuseBusy
+        );
+        assert_eq!(
+            v6_start_decision(false, true, true),
+            V6StartDecision::RefuseBusy
+        );
     }
 
     #[test]
     fn user_stop_survives_across_prefix_boundaries_issue_117() {
         // Per-phase state was cleared at the previous prefix's end, yet the
         // whole-scan token must still reject the next invocation.
-        assert_eq!(v6_start_decision(false, false, true), V6StartDecision::CancelledByUser);
+        assert_eq!(
+            v6_start_decision(false, false, true),
+            V6StartDecision::CancelledByUser
+        );
     }
 }
 
@@ -286,7 +301,10 @@ pub(crate) fn validate_scan_limits(
 
 /// Parse a subnet base like "192.168.1", "192.168.1.0" or "192.168.1.0/24" into its
 /// first three octets. None falls back to the local adapter's /24.
-pub(crate) fn parse_subnet_prefix(subnet: Option<&str>, local: Ipv4Addr) -> Result<[u8; 3], String> {
+pub(crate) fn parse_subnet_prefix(
+    subnet: Option<&str>,
+    local: Ipv4Addr,
+) -> Result<[u8; 3], String> {
     let o = local.octets();
     let Some(raw) = subnet.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok([o[0], o[1], o[2]]);
@@ -341,7 +359,11 @@ fn parse_banner_details(port: u16, raw_str: &str) -> String {
     }
 }
 
-pub(crate) async fn scan_host(ip: Ipv4Addr, ports: &[u16], timeout_ms: u64) -> Option<(String, HostInfo)> {
+pub(crate) async fn scan_host(
+    ip: Ipv4Addr,
+    ports: &[u16],
+    timeout_ms: u64,
+) -> Option<(String, HostInfo)> {
     let mut open_ports = vec![];
     let mut services = HashMap::new();
     let mut min_latency_ms: Option<u64> = None;
@@ -419,7 +441,10 @@ fn local_ipv4_prefixes() -> Vec<(Ipv4Addr, u8)> {
         .into_iter()
         .filter(|a| !a.addr.is_loopback() && !a.addr.is_unspecified())
         .filter_map(|a| {
-            let len = a.netmask.as_ref().and_then(crate::ipv4_discover::prefix_len_from_v4_mask)?;
+            let len = a
+                .netmask
+                .as_ref()
+                .and_then(crate::ipv4_discover::prefix_len_from_v4_mask)?;
             Some((a.addr, len))
         })
         .collect()
@@ -475,8 +500,11 @@ async fn start_scan(
         .as_deref()
         .and_then(|raw| raw.split('/').next())
         .and_then(|base| base.trim().parse::<Ipv4Addr>().ok())
-        .or_else(|| parse_subnet_prefix(subnet.as_deref(), Ipv4Addr::UNSPECIFIED).ok()
-            .map(|p| Ipv4Addr::new(p[0], p[1], p[2], 255)));
+        .or_else(|| {
+            parse_subnet_prefix(subnet.as_deref(), Ipv4Addr::UNSPECIFIED)
+                .ok()
+                .map(|p| Ipv4Addr::new(p[0], p[1], p[2], 255))
+        });
     let local_ip = match get_local_ip(probe) {
         Some(ip) => ip,
         None => {
@@ -938,8 +966,8 @@ fn delete_snapshot(app: AppHandle, id: String) -> Result<(), String> {
     // renderer-supplied ID to escape the snapshots directory.
     let dir = snapshots::snapshots_dir(&app);
     let path = snapshots::snapshot_path(&dir, &id)?;
-    let metadata = std::fs::symlink_metadata(&path)
-        .map_err(|_| format!("Snapshot '{id}' not found"))?;
+    let metadata =
+        std::fs::symlink_metadata(&path).map_err(|_| format!("Snapshot '{id}' not found"))?;
     if !metadata.file_type().is_file() {
         return Err(format!("Snapshot '{id}' is not a regular file"));
     }
@@ -1071,10 +1099,7 @@ async fn scan_ipv6_prefix(
         );
     };
     let should_stop = || {
-        state
-            .lock()
-            .map(|s| s.should_stop)
-            .unwrap_or(true) // lost state ⇒ treat as cancelled
+        state.lock().map(|s| s.should_stop).unwrap_or(true) // lost state ⇒ treat as cancelled
     };
 
     let outcome_result = ipv6::scan_prefix(
@@ -1093,7 +1118,12 @@ async fn scan_ipv6_prefix(
         Ok(outcome) => ScanProgress {
             current: outcome.scanned,
             total: outcome.total,
-            current_ip: if outcome.cancelled { "Stopped" } else { "Complete" }.to_string(),
+            current_ip: if outcome.cancelled {
+                "Stopped"
+            } else {
+                "Complete"
+            }
+            .to_string(),
             is_scanning: false,
             start_time,
             end_time: Some(start_time + elapsed),
@@ -1181,12 +1211,16 @@ async fn discover_multicast(
     // Both listeners are blocking std-socket loops; run them concurrently on
     // the blocking pool and await both — total wall time ≈ one listen window.
     let mdns_handle = if mdns_enabled {
-        Some(tokio::task::spawn_blocking(move || mdns::listen_mdns(listen)))
+        Some(tokio::task::spawn_blocking(move || {
+            mdns::listen_mdns(listen)
+        }))
     } else {
         None
     };
     let ssdp_handle = if ssdp_enabled {
-        Some(tokio::task::spawn_blocking(move || ssdp::listen_ssdp(listen)))
+        Some(tokio::task::spawn_blocking(move || {
+            ssdp::listen_ssdp(listen)
+        }))
     } else {
         None
     };
@@ -1412,7 +1446,6 @@ async fn bounded_enrich<T, R: Send + 'static>(
     results
 }
 
-
 // ---- background scheduling commands (issue #70, remainder of #47) ----
 
 const SCHEDULER_FILE: &str = "scheduler.json";
@@ -1556,12 +1589,15 @@ async fn scheduler_status(app: AppHandle) -> Result<SchedulerStatus, String> {
 /// Registration failure rolls the file back so status never lies.
 #[tauri::command]
 async fn enable_scheduler(app: AppHandle, config_json: String) -> Result<SchedulerStatus, String> {
-    let config: scheduler::SchedulerConfig = serde_json::from_str(&config_json)
-        .map_err(|e| format!("Invalid scheduler JSON: {e}"))?;
+    let config: scheduler::SchedulerConfig =
+        serde_json::from_str(&config_json).map_err(|e| format!("Invalid scheduler JSON: {e}"))?;
     let (hh, mm) = scheduler::parse_time(&config.time)?;
     crate::validate_ports(config.ports.clone())?;
     let args = scheduler::companion_args_for(&config)?;
-    let invocation = scheduler::CompanionInvocation { exe: companion_exe(), args };
+    let invocation = scheduler::CompanionInvocation {
+        exe: companion_exe(),
+        args,
+    };
 
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -1583,8 +1619,11 @@ async fn enable_scheduler(app: AppHandle, config_json: String) -> Result<Schedul
     if need_register {
         register_with_platform(&invocation, hh, mm).await?;
     }
-    std::fs::write(scheduler_file(&app), serde_json::to_string(&config).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        scheduler_file(&app),
+        serde_json::to_string(&config).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     scheduler_status(app).await
 }
 
@@ -1601,12 +1640,17 @@ async fn disable_scheduler(app: AppHandle) -> Result<SchedulerStatus, String> {
 /// Platform dispatch shared by enable/disable. Each branch is cfg-gated so CI
 /// compiles exactly one; unknown platforms get an explicit refusal message.
 #[cfg(target_os = "macos")]
-async fn register_with_platform(inv: &scheduler::CompanionInvocation, hh: u8, mm: u8) -> Result<(), String> {
+async fn register_with_platform(
+    inv: &scheduler::CompanionInvocation,
+    hh: u8,
+    mm: u8,
+) -> Result<(), String> {
     let home = dirs_home().map_err(|e| e.to_string())?;
     let agents = home.join("Library").join("LaunchAgents");
     std::fs::create_dir_all(&agents).map_err(|e| e.to_string())?;
     let plist_path = agents.join(format!("{}.plist", scheduler::LAUNCHD_LABEL));
-    std::fs::write(&plist_path, scheduler::launchd_plist(inv, hh, mm)).map_err(|e| e.to_string())?;
+    std::fs::write(&plist_path, scheduler::launchd_plist(inv, hh, mm))
+        .map_err(|e| e.to_string())?;
     let uid = unsafe { libc_getuid() };
     let _ = spawn_ok(&scheduler::launchctl_bootout_cmd(uid)).await; // best-effort unload of previous
     // #74: bootstrap failure must reach the caller — swallowing it made a
@@ -1633,7 +1677,10 @@ async fn launchd_is_registered(uid: u32) -> Result<bool, String> {
 #[cfg(target_os = "macos")]
 async fn unregister_from_platform() -> Result<(), String> {
     let home = dirs_home().map_err(|e| e.to_string())?;
-    let plist_path = home.join("Library").join("LaunchAgents").join(format!("{}.plist", scheduler::LAUNCHD_LABEL));
+    let plist_path = home
+        .join("Library")
+        .join("LaunchAgents")
+        .join(format!("{}.plist", scheduler::LAUNCHD_LABEL));
     let uid = unsafe { libc_getuid() };
     // #74: only a genuinely loaded agent needs unloading; bootout of an
     // absent agent fails harmlessly, but real failures propagate so disable
@@ -1646,16 +1693,30 @@ async fn unregister_from_platform() -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-async fn register_with_platform(inv: &scheduler::CompanionInvocation, hh: u8, mm: u8) -> Result<(), String> {
+async fn register_with_platform(
+    inv: &scheduler::CompanionInvocation,
+    hh: u8,
+    mm: u8,
+) -> Result<(), String> {
     let home = dirs_home().map_err(|e| e.to_string())?;
     let user_dir = home.join(".config").join("systemd").join("user");
     std::fs::create_dir_all(&user_dir).map_err(|e| e.to_string())?;
-    std::fs::write(user_dir.join(scheduler::SYSTEMD_SERVICE_UNIT), scheduler::systemd_service_unit(inv)?)
-        .map_err(|e| e.to_string())?;
-    std::fs::write(user_dir.join(scheduler::SYSTEMD_TIMER_UNIT), scheduler::systemd_timer_unit(hh, mm))
-        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        user_dir.join(scheduler::SYSTEMD_SERVICE_UNIT),
+        scheduler::systemd_service_unit(inv)?,
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(
+        user_dir.join(scheduler::SYSTEMD_TIMER_UNIT),
+        scheduler::systemd_timer_unit(hh, mm),
+    )
+    .map_err(|e| e.to_string())?;
     spawn_ok(&scheduler::systemctl_cmd(&["daemon-reload"])).await?;
-    spawn_ok(&scheduler::systemctl_cmd(&["enable", scheduler::SYSTEMD_TIMER_UNIT])).await?;
+    spawn_ok(&scheduler::systemctl_cmd(&[
+        "enable",
+        scheduler::SYSTEMD_TIMER_UNIT,
+    ]))
+    .await?;
     Ok(())
 }
 
@@ -1663,7 +1724,12 @@ async fn register_with_platform(inv: &scheduler::CompanionInvocation, hh: u8, mm
 async fn unregister_from_platform() -> Result<(), String> {
     let home = dirs_home().map_err(|e| e.to_string())?;
     let user_dir = home.join(".config").join("systemd").join("user");
-    let _ = spawn_ok(&scheduler::systemctl_cmd(&["disable", "--now", scheduler::SYSTEMD_TIMER_UNIT])).await;
+    let _ = spawn_ok(&scheduler::systemctl_cmd(&[
+        "disable",
+        "--now",
+        scheduler::SYSTEMD_TIMER_UNIT,
+    ]))
+    .await;
     let _ = std::fs::remove_file(user_dir.join(scheduler::SYSTEMD_SERVICE_UNIT));
     let _ = std::fs::remove_file(user_dir.join(scheduler::SYSTEMD_TIMER_UNIT));
     let _ = spawn_ok(&scheduler::systemctl_cmd(&["daemon-reload"])).await;
@@ -1671,7 +1737,11 @@ async fn unregister_from_platform() -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-async fn register_with_platform(inv: &scheduler::CompanionInvocation, hh: u8, mm: u8) -> Result<(), String> {
+async fn register_with_platform(
+    inv: &scheduler::CompanionInvocation,
+    hh: u8,
+    mm: u8,
+) -> Result<(), String> {
     let cmd = scheduler::schtasks_create_cmd(inv, hh, mm)?;
     spawn_ok(&cmd).await
 }
@@ -1682,7 +1752,11 @@ async fn unregister_from_platform() -> Result<(), String> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-async fn register_with_platform(_inv: &scheduler::CompanionInvocation, _hh: u8, _mm: u8) -> Result<(), String> {
+async fn register_with_platform(
+    _inv: &scheduler::CompanionInvocation,
+    _hh: u8,
+    _mm: u8,
+) -> Result<(), String> {
     Err("Background scheduling is not supported on this platform".to_string())
 }
 
@@ -1705,7 +1779,8 @@ unsafe fn libc_getuid() -> u32 {
     // No libc crate available; uid 501-style values vary per machine. Use the
     // "gui/<uid>" domain resolved lazily: bootstrap accepts `gui/0` only for
     // root contexts. Practical route: parse `id -u` output once.
-    std::process::Command::new("id").arg("-u")
+    std::process::Command::new("id")
+        .arg("-u")
         .output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
@@ -1728,11 +1803,18 @@ async fn spawn_ok(cmd: &[String]) -> Result<(), String> {
         .map_err(|e| format!("{} could not run: {}", cmd[0], e))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(format!("{} failed: {}", cmd[0], if stderr.is_empty() { format!("exit {}", out.status) } else { stderr }));
+        return Err(format!(
+            "{} failed: {}",
+            cmd[0],
+            if stderr.is_empty() {
+                format!("exit {}", out.status)
+            } else {
+                stderr
+            }
+        ));
     }
     Ok(())
 }
-
 
 #[cfg(test)]
 mod tests {

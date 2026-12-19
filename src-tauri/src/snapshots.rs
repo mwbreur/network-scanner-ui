@@ -283,7 +283,11 @@ mod tests {
         accumulator.observe(&mid);
         let timelines = accumulator.finish();
         assert_eq!(
-            (timelines[0].first_seen, timelines[0].last_seen, timelines[0].appearances),
+            (
+                timelines[0].first_seen,
+                timelines[0].last_seen,
+                timelines[0].appearances
+            ),
             (100, 300, 3)
         );
     }

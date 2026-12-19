@@ -298,7 +298,11 @@ pub async fn ptr_lookup(name: &str, timeout: Duration) -> Option<String> {
             continue;
         };
         // A UDP socket must use the same address family as its resolver.
-        let bind_addr = if server_addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+        let bind_addr = if server_addr.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
         let socket = match tokio::net::UdpSocket::bind(bind_addr).await {
             Ok(s) => s,
             Err(_) => continue,
@@ -479,8 +483,14 @@ mod tests {
 
     #[test]
     fn resolver_endpoints_format_both_address_families() {
-        assert_eq!(resolver_endpoint("192.0.2.53").as_deref(), Some("192.0.2.53:53"));
-        assert_eq!(resolver_endpoint("2001:db8::53").as_deref(), Some("[2001:db8::53]:53"));
+        assert_eq!(
+            resolver_endpoint("192.0.2.53").as_deref(),
+            Some("192.0.2.53:53")
+        );
+        assert_eq!(
+            resolver_endpoint("2001:db8::53").as_deref(),
+            Some("[2001:db8::53]:53")
+        );
         assert_eq!(resolver_endpoint("not-an-ip"), None);
     }
 

@@ -25,12 +25,9 @@ pub const SYSTEMD_TIMER_UNIT: &str = "network-scanner-scan.timer";
 /// Restart/refresh policy: re-registration replaces the existing entry unless
 /// the requested local time is unchanged — identical re-registers are no-ops
 /// that keep the OS entry untouched (idempotent enable).
-pub fn should_refresh_registration(
-    existing: Option<(u8, u8)>,
-    requested: (u8, u8),
-) -> bool {
+pub fn should_refresh_registration(existing: Option<(u8, u8)>, requested: (u8, u8)) -> bool {
     match existing {
-        None => true,            // nothing registered yet -> register
+        None => true,                // nothing registered yet -> register
         Some(hm) => hm != requested, // time drifted -> replace; same -> no-op
     }
 }
@@ -39,7 +36,12 @@ pub fn should_refresh_registration(
 /// inside its minute window and at most once per slot. After an OS wake or
 /// app restart the runner consults the last completed run: slots that started
 /// before it are skipped instead of replayed.
-pub fn should_run_wake(last_run_ms: Option<i64>, slot_start_ms: i64, now_ms: i64, window_ms: i64) -> bool {
+pub fn should_run_wake(
+    last_run_ms: Option<i64>,
+    slot_start_ms: i64,
+    now_ms: i64,
+    window_ms: i64,
+) -> bool {
     // Outside the minute window? Never fire.
     if now_ms < slot_start_ms || now_ms - slot_start_ms >= window_ms {
         return false;
@@ -82,11 +84,19 @@ pub fn parse_time(raw: &str) -> Result<(u8, u8), String> {
         .split_once(':')
         .ok_or_else(|| format!("invalid time '{raw}', expected HH:MM"))?;
     // Strict HH:MM shape: exactly two digits on each side ("3:0" refused).
-    if hh_s.len() != 2 || mm_s.len() != 2 || !hh_s.bytes().all(|b| b.is_ascii_digit()) || !mm_s.bytes().all(|b| b.is_ascii_digit()) {
+    if hh_s.len() != 2
+        || mm_s.len() != 2
+        || !hh_s.bytes().all(|b| b.is_ascii_digit())
+        || !mm_s.bytes().all(|b| b.is_ascii_digit())
+    {
         return Err(format!("invalid time '{raw}', expected HH:MM"));
     }
-    let hh: u8 = hh_s.parse().map_err(|_| format!("invalid hour in '{raw}'"))?;
-    let mm: u8 = mm_s.parse().map_err(|_| format!("invalid minute in '{raw}'"))?;
+    let hh: u8 = hh_s
+        .parse()
+        .map_err(|_| format!("invalid hour in '{raw}'"))?;
+    let mm: u8 = mm_s
+        .parse()
+        .map_err(|_| format!("invalid minute in '{raw}'"))?;
     if hh > 23 || mm > 59 {
         return Err(format!("invalid time '{raw}', expected HH:MM"));
     }
@@ -99,14 +109,23 @@ pub fn parse_time(raw: &str) -> Result<(u8, u8), String> {
 pub fn companion_args_for(config: &SchedulerConfig) -> Result<Vec<String>, String> {
     let (hh, mm) = parse_time(&config.time)?;
     let mut args = vec!["--scan".to_string()];
-    if let Some(subnet) = config.subnet.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(subnet) = config
+        .subnet
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         crate::parse_subnet_prefix(Some(subnet), std::net::Ipv4Addr::UNSPECIFIED)
             .map_err(|e| format!("invalid subnet '{subnet}': {e}"))?;
         args.push(subnet.to_string());
     }
     if let Some(ports) = &config.ports {
         crate::validate_ports(Some(ports.clone()))?;
-        let joined = ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",");
+        let joined = ports
+            .iter()
+            .map(|p| p.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
         args.extend(["--ports".to_string(), joined]);
     }
     if let Some(timeout) = config.timeout_ms {
@@ -158,14 +177,22 @@ pub fn launchctl_bootstrap_cmd(uid: u32, plist_path: &Path) -> Vec<String> {
 /// `launchctl bootout gui/<uid>/<label>` — unload the agent.
 #[cfg(target_os = "macos")]
 pub fn launchctl_bootout_cmd(uid: u32) -> Vec<String> {
-    vec!["launchctl".into(), "bootout".into(), format!("gui/{uid}/{LAUNCHD_LABEL}")]
+    vec![
+        "launchctl".into(),
+        "bootout".into(),
+        format!("gui/{uid}/{LAUNCHD_LABEL}"),
+    ]
 }
 
 /// `launchctl print gui/<uid>/<label>` — query the agent's real load state
 /// (#74). Exits 0 only when the agent is loaded in the GUI domain.
 #[cfg(target_os = "macos")]
 pub fn launchctl_print_cmd(uid: u32) -> Vec<String> {
-    vec!["launchctl".into(), "print".into(), format!("gui/{uid}/{LAUNCHD_LABEL}")]
+    vec![
+        "launchctl".into(),
+        "print".into(),
+        format!("gui/{uid}/{LAUNCHD_LABEL}"),
+    ]
 }
 
 /// #74 registration policy: state comes from launchd itself, never from the
@@ -219,7 +246,8 @@ pub fn systemctl_cmd(args: &[&str]) -> Vec<String> {
 /// control characters are refused too (they survive argv-direct spawn and would
 /// corrupt the stored task definition). Each quoted segment survives the spawn.
 pub fn task_command_line(invocation: &CompanionInvocation) -> Result<String, String> {
-    let parts = std::iter::once(invocation.exe.as_str()).chain(invocation.args.iter().map(|s| s.as_str()));
+    let parts =
+        std::iter::once(invocation.exe.as_str()).chain(invocation.args.iter().map(|s| s.as_str()));
     let mut out = String::new();
     for (i, part) in parts.enumerate() {
         if part.contains('"') || part.is_empty() {
@@ -239,7 +267,11 @@ pub fn task_command_line(invocation: &CompanionInvocation) -> Result<String, Str
 /// schtasks /create /tn <name> /tr "<cmd>" /sc DAILY /st HH:MM /f — idempotent
 /// registration; /f overwrites the previous task instead of erroring.
 #[cfg(target_os = "windows")]
-pub fn schtasks_create_cmd(invocation: &CompanionInvocation, hh: u8, mm: u8) -> Result<Vec<String>, String> {
+pub fn schtasks_create_cmd(
+    invocation: &CompanionInvocation,
+    hh: u8,
+    mm: u8,
+) -> Result<Vec<String>, String> {
     let target = task_command_line(invocation)?;
     Ok(vec![
         "schtasks".into(),
@@ -284,7 +316,9 @@ pub fn schtasks_delete_cmd() -> Vec<String> {
 
 #[cfg(target_os = "macos")]
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// systemd ExecStart: absolute-path token quoting per unit-file rules — quote
@@ -319,7 +353,12 @@ mod tests {
     fn inv() -> CompanionInvocation {
         CompanionInvocation {
             exe: "/usr/local/bin/network-scanner".into(),
-            args: vec!["--scan".into(), "192.168.1.0/24".into(), "--ports".into(), "22,80,443".into()],
+            args: vec![
+                "--scan".into(),
+                "192.168.1.0/24".into(),
+                "--ports".into(),
+                "22,80,443".into(),
+            ],
         }
     }
 
@@ -367,7 +406,10 @@ mod tests {
         inv.exe = r"C:\Program Files\Scanner\app.exe".into();
         inv.args = vec!["--scan".into(), "10.0.0.0/24".into()];
         let line = task_command_line(&inv).unwrap();
-        assert_eq!(line, r#""C:\Program Files\Scanner\app.exe" "--scan" "10.0.0.0/24""#);
+        assert_eq!(
+            line,
+            r#""C:\Program Files\Scanner\app.exe" "--scan" "10.0.0.0/24""#
+        );
         inv.exe = r#"C:\bad"part.exe"#.into();
         assert!(task_command_line(&inv).is_err());
         inv.exe = "C:\\ctrl\u{7}x.exe".into();
@@ -386,12 +428,30 @@ mod tests {
             concurrency: Some(16),
         };
         let args = companion_args_for(&cfg).unwrap();
-        assert_eq!(args, vec!["--scan", "192.168.1.0/24", "--ports", "22,80,443", "--timeout-ms", "200", "--concurrency", "16"]);
+        assert_eq!(
+            args,
+            vec![
+                "--scan",
+                "192.168.1.0/24",
+                "--ports",
+                "22,80,443",
+                "--timeout-ms",
+                "200",
+                "--concurrency",
+                "16"
+            ]
+        );
     }
 
     #[test]
     fn companion_args_validates_inputs() {
-        let mut cfg = SchedulerConfig { time: "03:00".into(), subnet: None, ports: None, timeout_ms: None, concurrency: None };
+        let mut cfg = SchedulerConfig {
+            time: "03:00".into(),
+            subnet: None,
+            ports: None,
+            timeout_ms: None,
+            concurrency: None,
+        };
         cfg.timeout_ms = Some(1);
         assert!(companion_args_for(&cfg).is_err());
         cfg.timeout_ms = None;
@@ -416,7 +476,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn launchd_plist_escapes_xml() {
-        let bad = CompanionInvocation { exe: "/tmp/a<b&c".into(), args: vec![] };
+        let bad = CompanionInvocation {
+            exe: "/tmp/a<b&c".into(),
+            args: vec![],
+        };
         let plist = launchd_plist(&bad, 1, 2);
         assert!(plist.contains("/tmp/a&lt;b&amp;c"));
     }
@@ -426,12 +489,28 @@ mod tests {
     fn launchctl_cmds() {
         assert_eq!(
             launchctl_bootstrap_cmd(501, Path::new("/Users/m/Library/LaunchAgents/x.plist")),
-            vec!["launchctl", "bootstrap", "gui/501", "/Users/m/Library/LaunchAgents/x.plist"]
+            vec![
+                "launchctl",
+                "bootstrap",
+                "gui/501",
+                "/Users/m/Library/LaunchAgents/x.plist"
+            ]
         );
-        assert_eq!(launchctl_bootout_cmd(501), vec!["launchctl".into(), "bootout".into(), format!("gui/501/{LAUNCHD_LABEL}")]);
+        assert_eq!(
+            launchctl_bootout_cmd(501),
+            vec![
+                "launchctl".into(),
+                "bootout".into(),
+                format!("gui/501/{LAUNCHD_LABEL}")
+            ]
+        );
         assert_eq!(
             launchctl_print_cmd(501),
-            vec!["launchctl".into(), "print".into(), format!("gui/501/{LAUNCHD_LABEL}")]
+            vec![
+                "launchctl".into(),
+                "print".into(),
+                format!("gui/501/{LAUNCHD_LABEL}")
+            ]
         );
     }
 
@@ -451,7 +530,9 @@ mod tests {
         let svc = systemd_service_unit(&inv()).unwrap();
         assert!(svc.contains("[Service]"));
         assert!(svc.contains("Type=oneshot"));
-        assert!(svc.contains("ExecStart=/usr/local/bin/network-scanner --scan 192.168.1.0/24 --ports 22,80,443"));
+        assert!(svc.contains(
+            "ExecStart=/usr/local/bin/network-scanner --scan 192.168.1.0/24 --ports 22,80,443"
+        ));
         let tmr = systemd_timer_unit(3, 5);
         assert!(tmr.contains("OnCalendar=*-*-* 03:05:00"));
         assert!(tmr.contains("Persistent=true"));
@@ -460,7 +541,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn systemd_space_paths_get_quoted() {
-        let spaced = CompanionInvocation { exe: "/Applications/Network Scanner.app/Contents/MacOS/net".into(), args: vec![] };
+        let spaced = CompanionInvocation {
+            exe: "/Applications/Network Scanner.app/Contents/MacOS/net".into(),
+            args: vec![],
+        };
         let svc = systemd_service_unit(&spaced).unwrap();
         assert!(svc.contains("ExecStart=\"/Applications/Network Scanner.app/Contents/MacOS/net\""));
     }
@@ -475,13 +559,19 @@ mod tests {
         assert!(cmd.contains(&"/st".to_string()));
         assert!(cmd.contains(&"03:00".to_string()));
         assert!(cmd.iter().any(|c| c.starts_with('"')));
-        assert_eq!(schtasks_delete_cmd(), vec!["schtasks", "/delete", "/tn", TIMER_NAME, "/f"]);
+        assert_eq!(
+            schtasks_delete_cmd(),
+            vec!["schtasks", "/delete", "/tn", TIMER_NAME, "/f"]
+        );
     }
 
     #[cfg(target_os = "windows")]
     #[test]
     fn task_command_line_refuses_inner_quotes() {
-        let bad = CompanionInvocation { exe: "we\"ird".into(), args: vec![] };
+        let bad = CompanionInvocation {
+            exe: "we\"ird".into(),
+            args: vec![],
+        };
         assert!(task_command_line(&bad).is_err());
     }
 
@@ -505,7 +595,12 @@ mod tests {
         // Already ran this slot -> skip (no replay after wake/restart).
         assert!(!should_run_wake(Some(slot), slot, slot + 10_000, window));
         // A newer run happened -> skip older slots too.
-        assert!(!should_run_wake(Some(slot + window), slot, slot + 10_000, window));
+        assert!(!should_run_wake(
+            Some(slot + window),
+            slot,
+            slot + 10_000,
+            window
+        ));
         // Outside the window (before start / window expired) -> never.
         assert!(!should_run_wake(None, slot, slot - 1, window));
         assert!(!should_run_wake(None, slot, slot + window, window));

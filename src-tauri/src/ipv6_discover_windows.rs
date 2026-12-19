@@ -20,7 +20,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 use windows_sys::Win32::Networking::WinSock::AF_INET6;
 
 use crate::ipv6::DiscoveredPrefix;
-use crate::ipv6_discover::{build_prefix, dedupe_by_interface, decode_sockaddr_fields};
+use crate::ipv6_discover::{build_prefix, decode_sockaddr_fields, dedupe_by_interface};
 
 /// Read a NUL-terminated wide string (PWSTR) into an owned String.
 fn wide_to_string(ptr: *const u16) -> String {

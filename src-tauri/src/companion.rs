@@ -76,20 +76,26 @@ pub fn companion_args(argv: impl Iterator<Item = String>) -> CompanionLaunch {
                         match parsed {
                             Ok(list) => args.ports = Some(list),
                             Err(_) => {
-                                return CompanionLaunch::Invalid(format!("invalid --ports value '{value}'"));
+                                return CompanionLaunch::Invalid(format!(
+                                    "invalid --ports value '{value}'"
+                                ));
                             }
                         }
                     }
                     "--timeout-ms" => match value.parse::<u64>() {
                         Ok(v) => args.timeout_ms = Some(v),
                         Err(_) => {
-                            return CompanionLaunch::Invalid(format!("invalid --timeout-ms value '{value}'"));
+                            return CompanionLaunch::Invalid(format!(
+                                "invalid --timeout-ms value '{value}'"
+                            ));
                         }
                     },
                     _ => match value.parse::<usize>() {
                         Ok(v) => args.concurrency = Some(v),
                         Err(_) => {
-                            return CompanionLaunch::Invalid(format!("invalid --concurrency value '{value}'"));
+                            return CompanionLaunch::Invalid(format!(
+                                "invalid --concurrency value '{value}'"
+                            ));
                         }
                     },
                 }
@@ -129,8 +135,12 @@ pub async fn run_companion_entry(args: CompanionArgs) -> Result<i32, String> {
     // skip a run whose slot already completed — no catch-up bursts. Absent vars
     // (manual invocation, tests) disable the guard.
     if let (Some(slot), Some(last)) = (
-        std::env::var("NSR_WAKE_SLOT_MS").ok().and_then(|v| v.parse::<i64>().ok()),
-        std::env::var("NSR_LAST_RUN_MS").ok().and_then(|v| v.parse::<i64>().ok()),
+        std::env::var("NSR_WAKE_SLOT_MS")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok()),
+        std::env::var("NSR_LAST_RUN_MS")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok()),
     ) {
         let now = unix_now() * 1000;
         if !crate::scheduler::should_run_wake(Some(last), slot, now, 60_000) {
@@ -185,7 +195,10 @@ pub async fn run_companion_entry(args: CompanionArgs) -> Result<i32, String> {
         started_at,
         started.elapsed().as_millis(),
     );
-    println!("{}", serde_json::to_string(&report).map_err(|e| e.to_string())?);
+    println!(
+        "{}",
+        serde_json::to_string(&report).map_err(|e| e.to_string())?
+    );
     Ok(0)
 }
 
@@ -197,7 +210,7 @@ pub fn companion_report(
     started_at_unix: i64,
     duration_ms: u128,
 ) -> serde_json::Value {
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     let entries: Vec<Value> = hosts
         .iter()
         .map(|(ip, info)| json!({ "ip": ip, "open_ports": info.open_ports }))
@@ -317,13 +330,21 @@ mod tests {
             latency_ms: Some(3),
             vendor: None,
         };
-        let report = companion_report("192.168.1.0/24", &[("192.168.1.5".to_string(), info)], 1_700_000_000, 1234);
+        let report = companion_report(
+            "192.168.1.0/24",
+            &[("192.168.1.5".to_string(), info)],
+            1_700_000_000,
+            1234,
+        );
         assert_eq!(report["ok"], serde_json::json!(true));
         assert_eq!(report["subnet"], serde_json::json!("192.168.1.0/24"));
         assert_eq!(report["hostCount"], serde_json::json!(1));
         assert_eq!(report["startedAtUnix"], serde_json::json!(1_700_000_000i64));
         assert_eq!(report["durationMs"], serde_json::json!(1234u128));
         assert_eq!(report["hosts"][0]["ip"], serde_json::json!("192.168.1.5"));
-        assert_eq!(report["hosts"][0]["open_ports"], serde_json::json!([22, 80]));
+        assert_eq!(
+            report["hosts"][0]["open_ports"],
+            serde_json::json!([22, 80])
+        );
     }
 }

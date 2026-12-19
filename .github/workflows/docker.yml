@@ -9,10 +9,16 @@ permissions:
   contents: read
   packages: write
 
+# One image build per ref at a time; tag pushes queue instead of racing (#131.3).
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   image:
     name: Build and publish image
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -29,15 +35,35 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Tag policy (#130.5): image tags are produced ONLY for tag pushes.
+      # On workflow_dispatch, github.ref_name is the BRANCH name — without
+      # this guard a one-flag-flip of `push` would publish branch-named tags
+      # (e.g. ghcr.io/...:main). Computed here so metadata-action's `enable`
+      # only ever receives a plain true/false.
+      - name: Tag policy
+        id: policy
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "tag=true" >> "$GITHUB_OUTPUT"
+            if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+              # Prerelease tags (containing '-') get no `latest` tag.
+              echo "latest=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "latest=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "tag=false" >> "$GITHUB_OUTPUT"
+            echo "latest=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/mwbreur/network-scanner-ui
           tags: |
-            type=raw,value=${{ github.ref_name }}
-            # Prerelease tags (containing '-') get no `latest` tag.
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+            type=raw,value=${{ github.ref_name }},enable=${{ steps.policy.outputs.tag }}
+            type=raw,value=latest,enable=${{ steps.policy.outputs.latest }}
 
       - name: Build and push
         uses: docker/build-push-action@v6
@@ -46,5 +72,9 @@ jobs:
           push: ${{ startsWith(github.ref, 'refs/tags/') }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Build provenance attestation (#130.5): records the source commit
+          # and builder into the image's OCI index. (Image scanning / SBOM:
+          # deliberate follow-up — would add a third-party scanning dependency.)
+          provenance: true
           cache-from: type=gha
           cache-to: type=gha,mode=max

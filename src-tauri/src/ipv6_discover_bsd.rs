@@ -21,7 +21,7 @@ use std::net::Ipv6Addr;
 
 use crate::ipv6::DiscoveredPrefix;
 use crate::ipv6_discover::{
-    build_prefix, dedupe_by_interface, family_at, prefix_len_from_mask, SA_FAMILY_OFFSET,
+    SA_FAMILY_OFFSET, build_prefix, dedupe_by_interface, family_at, prefix_len_from_mask,
 };
 
 const AF_INET6: u16 = 30; // Darwin/BSD socket family for IPv6
