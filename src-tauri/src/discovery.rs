@@ -15,14 +15,14 @@ const ARP_PROC: &str = "/proc/net/arp";
 /// Spawn a tool without its console window (Windows field report: every
 /// `ipconfig` / `arp` spawn flashed a console; a scan spawned hundreds).
 /// No-op on other platforms.
+#[cfg(windows)]
+pub(crate) fn hide_console(mut cmd: std::process::Command) -> std::process::Command {
+    cmd.create_no_window();
+    cmd
+}
+
+#[cfg(not(windows))]
 pub(crate) fn hide_console(cmd: std::process::Command) -> std::process::Command {
-    #[cfg(windows)]
-    {
-        let mut cmd = cmd;
-        cmd.create_no_window();
-        return cmd;
-    }
-    #[cfg(not(windows))]
     cmd
 }
 const DNS_TIMEOUT: Duration = Duration::from_millis(600);
@@ -376,7 +376,9 @@ pub fn read_arp_macs() -> std::collections::HashMap<String, String> {
     #[cfg(target_os = "linux")]
     let content = std::fs::read_to_string(ARP_PROC).unwrap_or_default();
     #[cfg(not(target_os = "linux"))]
-    let content = match hide_console(std::process::Command::new("arp").arg("-a")).output() {
+    let mut arp_cmd = std::process::Command::new("arp");
+    arp_cmd.arg("-a");
+    let content = match hide_console(arp_cmd).output() {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
         _ => String::new(),
     };
