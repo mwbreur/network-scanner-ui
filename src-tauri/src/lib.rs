@@ -1430,6 +1430,9 @@ pub fn run() {
     // unification can leave aws-lc-rs compiled in alongside ring, and rustls'
     // automatic pick then PANICS (field crash log: rustls crypto/mod.rs on a
     // port-443 host). Ring is what Cargo.toml asks for — install it explicitly.
+    // ring::default_provider is deprecated upstream (post-quantum note), but we
+    // deliberately pin ring here for feature-unification stability; allow it.
+    #[allow(deprecated)]
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("install rustls ring crypto provider");
