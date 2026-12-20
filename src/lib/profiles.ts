@@ -198,3 +198,19 @@ export function importProfilesJson(json: string): { profiles: ScanProfile[] } | 
   }
   return { profiles: valid };
 }
+
+/** Normalize either casing of the Rust PreflightSummary payload (#167 black
+ * screen: snake_case rows landing on camelCase readers crash the dialog). */
+export function toPreflight(w: Record<string, unknown>): PreflightSummary {
+  const num = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
+  const bool = (v: unknown) => v === true;
+  const str = (v: unknown) => (typeof v === "string" ? v : null);
+  return {
+    profileName: str(w.profileName) ?? str(w.profile_name) ?? "",
+    targetCount: num(w.targetCount, num(w.target_count, 0)),
+    portCount: num(w.portCount, num(w.port_count, 0)),
+    probeCount: num(w.probeCount, num(w.probe_count, 0)),
+    allTargetsLocal: bool(w.allTargetsLocal) || bool(w.all_targets_local),
+    localIp: str(w.localIp) ?? str(w.local_ip),
+  };
+}

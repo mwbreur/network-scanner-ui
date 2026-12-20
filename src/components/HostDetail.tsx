@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { wakeOnLan } from "@/lib/backend";
+import { wakeOnLan, openHttp } from "@/lib/backend";
 import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -67,8 +67,9 @@ function WakeOnLanButton({ mac }: { mac: string }) {
 // so it follows the device even when its IP changes via DHCP.
 const inputClass = "rounded border border-border bg-background px-2 py-1.5 text-xs text-foreground";
 
-/** #125: clipboard copy with failure handling and transient feedback. */
-function CopyButton({ banner, className, mode }: { banner: string; className: string; mode: "icon" | "text" }) {
+/** #125: clipboard copy with failure handling and transient feedback.
+ * #167: generalized to any text (banner OR the host IP). */
+function CopyButton({ text, className, mode, label = "Copy to clipboard" }: { text: string; className: string; mode: "icon" | "text"; label?: string }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   const timer = useRef<number | null>(null);
   useEffect(() => () => {
@@ -76,7 +77,7 @@ function CopyButton({ banner, className, mode }: { banner: string; className: st
   }, []);
   const copy = () => {
     void navigator.clipboard
-      .writeText(banner)
+      .writeText(text)
       .then(() => setState("copied"))
       .catch(() => setState("failed"));
     if (timer.current !== null) window.clearTimeout(timer.current);
@@ -85,7 +86,7 @@ function CopyButton({ banner, className, mode }: { banner: string; className: st
       setState("idle");
     }, 1500);
   };
-  const label = state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : "Copy banner";
+  const title = state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : label;
   if (mode === "text") {
     return (
       <button className={className} onClick={copy}>
@@ -94,7 +95,7 @@ function CopyButton({ banner, className, mode }: { banner: string; className: st
     );
   }
   return (
-    <button className={className} onClick={copy} title={label} aria-label={label}>
+    <button className={className} onClick={copy} title={title} aria-label={title}>
       {state === "copied" ? (
         <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 6L9 17l-5-5" />
@@ -198,6 +199,12 @@ export function HostDetail({ host, discoveredVia }: HostDetailProps) {
           <div>
             <CardTitle className="flex items-center gap-2">
               <span className="font-mono text-xl">{ip}</span>
+              <CopyButton
+                text={ip}
+                className="shrink-0 text-muted-foreground hover:text-foreground transition-colors"
+                mode="icon"
+                label="Copy IP"
+              />
               {info.hostname && (
                 <span className="truncate text-sm font-normal text-muted-foreground" title={info.hostname}>
                   {info.hostname}
@@ -289,10 +296,22 @@ export function HostDetail({ host, discoveredVia }: HostDetailProps) {
                           </div>
                         </div>
                         <CopyButton
-                          banner={banner}
+                          text={banner}
                           className="shrink-0 text-muted-foreground hover:text-foreground transition-colors"
                           mode="icon"
                         />
+                        {(port === 80 || port === 443) && (
+                          <button
+                            className="shrink-0 text-muted-foreground hover:text-foreground transition-colors"
+                            title={`Open http://${ip}:${port} in the browser`}
+                            aria-label="Open in browser"
+                            onClick={() => void openHttp(ip, port)}
+                          >
+                            <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 5h6v6M19 5l-8 8M19 19H5V5" />
+                            </svg>
+                          </button>
+                        )}
                       </div>
                       
                       {banner !== 'No banner captured' && banner !== 'Connected (No structural banner returned)' && banner !== 'Connected (Probe response timeout)' && (
@@ -300,7 +319,7 @@ export function HostDetail({ host, discoveredVia }: HostDetailProps) {
                           <div className="flex items-center justify-between mb-2">
                             <span className="text-xs font-medium text-muted-foreground">Raw Banner</span>
                             <CopyButton
-                              banner={banner}
+                              text={banner}
                               className="text-xs text-primary hover:underline"
                               mode="text"
                             />

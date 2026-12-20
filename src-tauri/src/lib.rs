@@ -1426,6 +1426,14 @@ pub fn run() {
         }
     }));
 
+    // Pin the rustls crypto provider before any TLS probe can run. Feature
+    // unification can leave aws-lc-rs compiled in alongside ring, and rustls'
+    // automatic pick then PANICS (field crash log: rustls crypto/mod.rs on a
+    // port-443 host). Ring is what Cargo.toml asks for — install it explicitly.
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .expect("install rustls ring crypto provider");
+
     // Companion mode (issue #47): when launched as `network-scanner --scan …`
     // an OS-native scheduler owns the timing; run ONE headless scan and exit.
     match crate::companion::companion_args(std::env::args().skip(1)) {
@@ -1476,7 +1484,9 @@ pub fn run() {
             fingerprint_host_cmd,
             scheduler_status,
             enable_scheduler,
-            disable_scheduler
+            disable_scheduler,
+            // #167 field ask: click an http/https port → hand the URL to the OS browser.
+            open_http
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -1718,6 +1728,22 @@ async fn enable_scheduler(app: AppHandle, config_json: String) -> Result<Schedul
     )
     .map_err(|e| e.to_string())?;
     scheduler_status(app).await
+}
+
+/// Open a URL in the user's default browser via tauri-plugin-opener. The port
+/// is validated (numeric, 1..=65535) and only http/https are accepted; any
+/// other scheme is refused rather than handed to the OS. (#167 field ask.)
+#[tauri::command]
+fn open_http(app: tauri::AppHandle, host: String, port: u16) -> Result<(), String> {
+    if !(1..=65535).contains(&port) {
+        return Err(format!("invalid port: {port}"));
+    }
+    let url = format!("http://{host}:{port}");
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Disable: unregister from the platform and drop the registration file.

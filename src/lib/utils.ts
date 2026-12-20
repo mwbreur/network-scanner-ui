@@ -106,3 +106,31 @@ export function sameHostInfo(before: import("@/types").HostInfo, after: import("
     (before.vendor ?? null) === (after.vendor ?? null) &&
     sameTls;
 }
+
+export const MAX_PORTS = 4096;
+
+/** #167 field ask: port lists accept ranges ("1-2000") alongside singles;
+ * the expanded set is capped so absurd ranges fail loudly instead of
+ * exploding the probe fan-out (Rust side caps at the same 4096). */
+export function parsePorts(input: string): { ports: number[] | null } | { error: string } {
+  const trimmed = input.trim();
+  if (!trimmed) return { ports: null };
+  const parts = trimmed.split(/[\s,]+/).filter(Boolean);
+  if (parts.length === 0) return { ports: null };
+  const seen = new Set<number>();
+  for (const part of parts) {
+    const m = /^(\d+)(?:-(\d+))?$/.exec(part);
+    if (!m) return { error: `'${part}' is not a valid port or range (1-65535)` };
+    const lo = Number(m[1]);
+    const hi = m[2] === undefined ? lo : Number(m[2]);
+    if (lo < 1 || lo > 65535 || hi < 1 || hi > 65535) {
+      return { error: `'${part}' is out of range (1-65535)` };
+    }
+    if (hi < lo) return { error: `'${part}' has its range reversed` };
+    for (let p = lo; p <= hi; p++) {
+      seen.add(p);
+      if (seen.size > MAX_PORTS) return { error: `Too many ports (max ${MAX_PORTS})` };
+    }
+  }
+  return { ports: [...seen].sort((a, b) => a - b) };
+}
