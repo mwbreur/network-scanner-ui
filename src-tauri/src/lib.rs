@@ -1405,7 +1405,14 @@ pub fn run() {
             .location()
             .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
             .unwrap_or_else(|| "?".to_string());
-        let text = format!("[crash] {} at {}\n", loc, info.payload());
+        let payload = match info.payload().downcast_ref::<&str>() {
+            Some(s) => (*s).to_string(),
+            None => match info.payload().downcast_ref::<String>() {
+                Some(s) => s.clone(),
+                None => "<non-text panic payload>".to_string(),
+            },
+        };
+        let text = format!("[crash] {} at {}\n", loc, payload);
         eprint!("{text}");
         let path = std::env::temp_dir().join("network-scanner-ui-crash.log");
         if std::fs::OpenOptions::new()
