@@ -6,6 +6,8 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 const RESOLV_CONF: &str = "/etc/resolv.conf";
 // Read only by the Linux ARP path; unreferenced on other targets.
