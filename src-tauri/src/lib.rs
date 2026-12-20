@@ -1424,7 +1424,7 @@ pub fn run() {
         {
             eprintln!("crash-log write failed ({})", path.display());
         }
-    });
+    }));
 
     // Companion mode (issue #47): when launched as `network-scanner --scan …`
     // an OS-native scheduler owns the timing; run ONE headless scan and exit.
