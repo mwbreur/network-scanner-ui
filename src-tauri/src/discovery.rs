@@ -5,12 +5,32 @@
 // rather than aborting a scan.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const RESOLV_CONF: &str = "/etc/resolv.conf";
 // Read only by the Linux ARP path; unreferenced on other targets.
 #[allow(dead_code)]
 const ARP_PROC: &str = "/proc/net/arp";
+
+/// Spawn a tool without its console window (Windows field report: every
+/// `ipconfig` / `arp` spawn flashed a console; a scan spawned hundreds).
+/// No-op on other platforms.
+#[cfg(windows)]
+pub(crate) fn hide_console(mut cmd: std::process::Command) -> std::process::Command {
+    // CREATE_NO_WINDOW: the child tool must not flash its own console window.
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(not(windows))]
+pub(crate) fn hide_console(cmd: std::process::Command) -> std::process::Command {
+    cmd
+}
 const DNS_TIMEOUT: Duration = Duration::from_millis(600);
 
 // Hosts file location differs per platform; /etc/hosts covers Linux and macOS,
@@ -92,8 +112,10 @@ fn local_resolver() -> Option<Ipv4Addr> {
     #[cfg(windows)]
     {
         // Read the machine's actual DNS configuration instead of a sample.
-        let output = std::process::Command::new("ipconfig")
-            .arg("/all")
+        let mut command = std::process::Command::new("ipconfig");
+        command.arg("/all");
+        command = hide_console(command);
+        let output = command
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default();
@@ -356,15 +378,21 @@ pub fn resolve_hostname(ip: Ipv4Addr) -> Option<String> {
 /// IP -> MAC map from the system ARP table. Linux reads /proc/net/arp;
 /// Windows and macOS fall back to parsing `arp -a` output. Both paths skip
 /// entries that never resolved (all-zero MAC) and lowercase normalised MACs.
+#[cfg(target_os = "linux")]
 pub fn read_arp_macs() -> std::collections::HashMap<String, String> {
-    #[cfg(target_os = "linux")]
     let content = std::fs::read_to_string(ARP_PROC).unwrap_or_default();
-    #[cfg(not(target_os = "linux"))]
-    let content = match std::process::Command::new("arp").arg("-a").output() {
+    parse_arp_table(&content, true)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn read_arp_macs() -> std::collections::HashMap<String, String> {
+    let mut arp_cmd = std::process::Command::new("arp");
+    arp_cmd.arg("-a");
+    let content = match hide_console(arp_cmd).output() {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
         _ => String::new(),
     };
-    parse_arp_table(&content, cfg!(target_os = "linux"))
+    parse_arp_table(&content, false)
 }
 
 /// Parse ARP table text into an IP -> MAC map. `proc_net` selects the
