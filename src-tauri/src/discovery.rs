@@ -372,25 +372,21 @@ pub fn resolve_hostname(ip: Ipv4Addr) -> Option<String> {
 /// IP -> MAC map from the system ARP table. Linux reads /proc/net/arp;
 /// Windows and macOS fall back to parsing `arp -a` output. Both paths skip
 /// entries that never resolved (all-zero MAC) and lowercase normalised MACs.
+#[cfg(target_os = "linux")]
 pub fn read_arp_macs() -> std::collections::HashMap<String, String> {
-    let content = {
-        #[cfg(target_os = "linux")]
-        {
-            std::fs::read_to_string(ARP_PROC).unwrap_or_default()
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let mut arp_cmd = std::process::Command::new("arp");
-            arp_cmd.arg("-a");
-            match hide_console(arp_cmd).output() {
-                Ok(out) if out.status.success() => {
-                    String::from_utf8_lossy(&out.stdout).into_owned()
-                }
-                _ => String::new(),
-            }
-        }
+    let content = std::fs::read_to_string(ARP_PROC).unwrap_or_default();
+    parse_arp_table(&content, true)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn read_arp_macs() -> std::collections::HashMap<String, String> {
+    let mut arp_cmd = std::process::Command::new("arp");
+    arp_cmd.arg("-a");
+    let content = match hide_console(arp_cmd).output() {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+        _ => String::new(),
     };
-    parse_arp_table(&content, cfg!(target_os = "linux"))
+    parse_arp_table(&content, false)
 }
 
 /// Parse ARP table text into an IP -> MAC map. `proc_net` selects the
