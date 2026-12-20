@@ -5,9 +5,9 @@
 // rather than aborting a scan.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const RESOLV_CONF: &str = "/etc/resolv.conf";
 // Read only by the Linux ARP path; unreferenced on other targets.
@@ -19,9 +19,13 @@ const ARP_PROC: &str = "/proc/net/arp";
 /// No-op on other platforms.
 #[cfg(windows)]
 pub(crate) fn hide_console(mut cmd: std::process::Command) -> std::process::Command {
-    cmd.create_no_window();
+    // CREATE_NO_WINDOW: the child tool must not flash its own console window.
+    cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
 }
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[cfg(not(windows))]
 pub(crate) fn hide_console(cmd: std::process::Command) -> std::process::Command {
