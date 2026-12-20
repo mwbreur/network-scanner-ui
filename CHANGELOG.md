@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-20
+
+- fix(rustls) #167 — the process-wide crypto provider is pinned to ring at startup (`CryptoProvider::install_default`); feature unification had left aws-lc-rs compiled alongside ring and rustls' auto-pick panicked, killing the app when any scanned host had port 443 open (the field crash log caught it). (#167)
+- fix(profile-scan) #167 — black screen after clicking Scan on a saved profile: the Rust `PreflightSummary` arrives snake_case while the confirm dialog reads camelCase, so a mid-render TypeError unmounted React. A tolerant wire mapper normalizes both casings; regression tests cover it. (#167)
+- feat(profile-scan) #167 — port lists accept ranges alongside singles (`1-2000` now works), with the expanded set capped at 4096 ports counted after expansion. (#167)
+- feat(host-detail) #167 — an open button appears on hosts with port 80/443 and hands `http://host:port` to the OS default browser via tauri-plugin-opener; a copy-IP button sits beside the address. (#167)
+- audit — backend panic-surface audit confirmed zero unwinding panic sites reachable from UI clicks beyond the rustls one fixed here.
+
 ## [0.1.5] - 2026-12-20
 
 - fix(windows) #164 — console-window storm gone: every external tool spawn (ipconfig, arp, scutil, schtasks, ping) runs with CREATE_NO_WINDOW via a hide_console() wrapper, and system resolvers are read once per app run behind an OnceLock instead of re-spawning ipconfig /all per DNS lookup (~250 hidden spawns eliminated per scan). (#164)

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Ipv6Settings } from "@/components/Ipv6Settings";
 import type { SelectedIpv6Prefix } from "@/lib/backend";
-import { cn } from "@/lib/utils";
+import { cn, parsePorts } from "@/lib/utils";
 
 export const DEFAULT_PORTS = [22, 80, 443, 445, 3389, 8080];
 
@@ -25,22 +25,7 @@ interface ScanSettingsProps {
   onSave: (ports: number[] | null, subnet: string | null, monitorInterval: number, ipv6Prefixes: SelectedIpv6Prefix[], discovery: { mdns: boolean; ssdp: boolean }) => void;
 }
 
-function parsePorts(input: string): { ports: number[] | null } | { error: string } {
-  const trimmed = input.trim();
-  if (!trimmed) return { ports: null };
-  const parts = trimmed.split(/[\s,]+/).filter(Boolean);
-  if (parts.length === 0) return { ports: null };
-  if (parts.length > 256) return { error: "Maximum 256 ports" };
-  const seen = new Set<number>();
-  for (const part of parts) {
-    const port = Number(part);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      return { error: `'${part}' is not a valid port (1-65535)` };
-    }
-    seen.add(port);
-  }
-  return { ports: [...seen].sort((a, b) => a - b) };
-}
+
 
 export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitorInterval, initialIpv6Prefixes, initialMdns, initialSsdp, schedulerStatus, schedulerError, onSchedulerToggle, onClose, onSave }: ScanSettingsProps) {
   const [portsText, setPortsText] = useState("");
@@ -121,6 +106,9 @@ export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitor
               )}
             />
             {error && <p className="mt-1 text-xs text-destructive">{error}</p>}
+            <p className="mt-1 text-xs text-muted-foreground">
+              Singles and ranges: 22, 80, 1-1024 — up to 4096 ports.
+            </p>
           </div>
 
           <div>

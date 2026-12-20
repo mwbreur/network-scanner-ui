@@ -2,7 +2,7 @@
 // in the browser (GitHub Pages demo). The UI never talks to @tauri-apps directly.
 
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { toWire, validateProfile, type PreflightSummary, type ScanProfile } from "@/lib/profiles";
+import { toPreflight, toWire, validateProfile, type PreflightSummary, type ScanProfile } from "@/lib/profiles";
 import { ipv6PrefixFromWire } from "@/lib/wire";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { resolveDemoTargets, DEMO_LOCAL_LAST_OCTET } from "@/lib/demo-targets";
@@ -397,9 +397,14 @@ export async function fingerprintHost(ip: string, useSnmp: boolean): Promise<Fin
 /** Exact scope + probe count for a profile, validated backend-side. */
 export async function preflightScan(profile: ScanProfile): Promise<PreflightSummary> {
   if (isTauri) {
-    return tauriInvoke<PreflightSummary>("preflight_scan_profile", {
+    // #167 black-screen root cause: Rust PreflightSummary serializes as
+    // snake_case (no rename_all), while the UI reads camelCase — fields land
+    // undefined and the confirm dialog throws mid-render (React unmounts →
+    // black screen). Map tolerantly so the dialog always gets numbers.
+    const wire = await tauriInvoke<Record<string, unknown>>("preflight_scan_profile", {
       profileJson: JSON.stringify(toWire(profile)),
     });
+    return toPreflight(wire);
   }
   // Demo mode: approximate the summary locally from the same validation rules.
   const check = validateProfile(profile);
@@ -414,6 +419,16 @@ export async function preflightScan(profile: ScanProfile): Promise<PreflightSumm
     allTargetsLocal: true,
     localIp: "192.168.1.50",
   };
+}
+
+/** #167 field ask: hand http://host:port to the OS default browser
+ * (demo mode falls back to a plain tab). */
+export async function openHttp(host: string, port: number): Promise<void> {
+  if (!isTauri) {
+    window.open(`http://${host}:${port}`, "_blank", "noopener");
+    return;
+  }
+  await tauriInvoke("open_http", { host, port });
 }
 
 export async function wakeOnLan(mac: string): Promise<void> {
