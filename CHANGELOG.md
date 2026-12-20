@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-20
+
+- fix(windows) #164 — console-window storm gone: every external tool spawn (ipconfig, arp, scutil, schtasks, ping) runs with CREATE_NO_WINDOW via a hide_console() wrapper, and system resolvers are read once per app run behind an OnceLock instead of re-spawning ipconfig /all per DNS lookup (~250 hidden spawns eliminated per scan). (#164)
+- fix(host-detail) #163 — the port list is one scroll pane again: nested per-row/per-banner scrollers are removed so hosts with many ports scroll fully; regression test drives the exact reported case (9+ ports, banner open) headless. (#163)
+- fix(nsis) #162 — the Windows adapter-chain walk bounds its pointer increments to the allocated buffer, killing the intermittent segfault on long adapter chains in the installer/uninstaller path. (#162, #160)
+- feat(diagnostics) — panics now append location + payload to `network-scanner-ui-crash.log` in the temp dir and stderr, so field crashes leave a trail instead of vanishing.
+
+## [0.1.4] - 2026-12-19
+
+- fix(release) — src-tauri default-run pins the app binary so `tauri dev/build` never picks ifdiag over the GUI.
+- fix(scan-state) #159/#161 — persist scan state atomically (tmp file + rename), so a killed process can't leave a truncated inventory behind. (#161)
+- ci(#149) — all GitHub Actions pinned to immutable SHAs plus dependabot upkeep. (#152)
+- ci(#148) — SHA256SUMS integrity manifest attached to every release; signing prerequisites documented. (#158)
+- docs(#147) — MIT LICENSE file, manifest license field, README redistribution terms. (#151)
+- fix(#140) — bounded sa_len reads in ipv6_discover_bsd (macOS SIGSEGV hardening) + forensics notes + opt-in live-walk tests. (#150)
+- deps — tauri-action 1.0.0, checkout 7.0.1, metadata-action 6.2.0, upload-pages-artifact 5.0.1, build-push-action 7.4.0 (#153-#157).
+
 ## [0.1.3] - 2026-12-19
 
 ### Fixed

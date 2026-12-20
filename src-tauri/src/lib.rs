@@ -1397,6 +1397,35 @@ fn wake_on_lan(mac: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Field diagnostics: crashes must leave a trail, not vanish — append the
+    // panic site and message to a log beside any future GUI diagnostic dump.
+    std::panic::set_hook(Box::new(|info| {
+        use std::io::Write;
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "?".to_string());
+        let payload = match info.payload().downcast_ref::<&str>() {
+            Some(s) => (*s).to_string(),
+            None => match info.payload().downcast_ref::<String>() {
+                Some(s) => s.clone(),
+                None => "<non-text panic payload>".to_string(),
+            },
+        };
+        let text = format!("[crash] {} at {}\n", loc, payload);
+        eprint!("{text}");
+        let path = std::env::temp_dir().join("network-scanner-ui-crash.log");
+        if std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(text.as_bytes()))
+            .is_err()
+        {
+            eprintln!("crash-log write failed ({})", path.display());
+        }
+    }));
+
     // Companion mode (issue #47): when launched as `network-scanner --scan …`
     // an OS-native scheduler owns the timing; run ONE headless scan and exit.
     match crate::companion::companion_args(std::env::args().skip(1)) {
