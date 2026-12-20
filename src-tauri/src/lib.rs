@@ -1399,7 +1399,7 @@ fn wake_on_lan(mac: String) -> Result<(), String> {
 pub fn run() {
     // Field diagnostics: crashes must leave a trail, not vanish — append the
     // panic site and message to a log beside any future GUI diagnostic dump.
-    let _ = std::panic::set_hook(Box::new(|info| {
+    std::panic::set_hook(Box::new(|info| {
         use std::io::Write;
         let loc = info
             .location()
@@ -1424,7 +1424,7 @@ pub fn run() {
         {
             eprintln!("crash-log write failed ({})", path.display());
         }
-    }));
+    });
 
     // Companion mode (issue #47): when launched as `network-scanner --scan …`
     // an OS-native scheduler owns the timing; run ONE headless scan and exit.
