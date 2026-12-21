@@ -19,17 +19,22 @@ interface ScanSettingsProps {
   schedulerStatus: import("@/lib/backend").OsSchedulerStatus | null;
   /** #125: non-null when the scheduler-status load failed (vs. still loading). */
   schedulerError?: string | null;
-  /** Toggle the OS scheduler registration; called with the desired enabled state. */
-  onSchedulerToggle: (enabled: boolean) => void;
+  /** Toggle the OS scheduler registration; called with the desired enabled state and the displayed time. */
+  onSchedulerToggle: (enabled: boolean, time?: string) => void;
+  /** #167: the user edited the schedule time while registered — re-register via the idempotent path. */
+  onSchedulerTimeChange: (time: string) => void;
   onClose: () => void;
   onSave: (ports: number[] | null, subnet: string | null, monitorInterval: number, ipv6Prefixes: SelectedIpv6Prefix[], discovery: { mdns: boolean; ssdp: boolean }) => void;
 }
 
 
 
-export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitorInterval, initialIpv6Prefixes, initialMdns, initialSsdp, schedulerStatus, schedulerError, onSchedulerToggle, onClose, onSave }: ScanSettingsProps) {
+export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitorInterval, initialIpv6Prefixes, initialMdns, initialSsdp, schedulerStatus, schedulerError, onSchedulerToggle, onSchedulerTimeChange, onClose, onSave }: ScanSettingsProps) {
   const [portsText, setPortsText] = useState("");
   const [subnetText, setSubnetText] = useState("");
+  // #167: schedule time exposed in the UI. Displayed value = user draft, else the
+  // persisted config from scheduler.json, else a VISIBLE default (never a hidden constant).
+  const [schedTimeDraft, setSchedTimeDraft] = useState<string | null>(null);
   const [monitorInterval, setMonitorInterval] = useState(0);
   const [ipv6Prefixes, setIpv6Prefixes] = useState<SelectedIpv6Prefix[]>([]);
   const [mdnsEnabled, setMdnsEnabled] = useState(initialMdns);
@@ -206,8 +211,24 @@ export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitor
                 type="checkbox"
                 checked={Boolean(schedulerStatus?.registered)}
                 disabled={schedulerStatus === null}
-                onChange={(e) => onSchedulerToggle(e.target.checked)}
+                onChange={(e) => onSchedulerToggle(e.target.checked, schedTimeDraft ?? schedulerStatus?.time ?? "03:00")}
                 className="h-4 w-4 shrink-0 accent-primary"
+              />
+            </div>
+            <div className="mt-2 flex items-center gap-2">
+              <label htmlFor="scheduler-time" className="text-xs text-muted-foreground">Daily at (local time)</label>
+              <input
+                id="scheduler-time"
+                type="time"
+                value={schedTimeDraft ?? schedulerStatus?.time ?? "03:00"}
+                disabled={schedulerStatus === null}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (!v) return; // time inputs emit "" mid-edit — ignore partial values
+                  setSchedTimeDraft(v);
+                  if (schedulerStatus?.registered) onSchedulerTimeChange(v);
+                }}
+                className="rounded-md border border-input bg-background px-2 py-1 text-xs"
               />
             </div>
           </div>
