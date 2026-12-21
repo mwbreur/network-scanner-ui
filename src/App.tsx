@@ -94,11 +94,12 @@ function App() {
     return () => { cancelled = true; };
   }, []);
 
-  const handleSchedulerToggle = useCallback(async (enabled: boolean) => {
+  const handleSchedulerToggle = useCallback(async (enabled: boolean, time?: string) => {
     try {
       const status = enabled
         ? await enableScheduler({
-            time: "03:00", // daily companion scan at 03:00 local time
+            // #167: the time displayed in ScanSettings' schedule panel; no hidden constant.
+            time: time ?? "03:00",
             subnet: scanOptionsRef.current.subnet ?? null,
             ports: scanOptionsRef.current.ports ?? null,
           })
@@ -106,6 +107,22 @@ function App() {
       setOsScheduler(status);
     } catch (err) {
       console.error("scheduler toggle failed:", err);
+    }
+  }, []);
+
+  // #167: editing the time while registered re-registers through the same
+  // idempotent path — enable_scheduler keeps the OS entry untouched when the
+  // time is unchanged and replaces it when it drifted, so scheduler.json is
+  // always in sync with what the panel shows.
+  const handleSchedulerTimeChange = useCallback(async (time: string) => {
+    try {
+      setOsScheduler(await enableScheduler({
+        time,
+        subnet: scanOptionsRef.current.subnet ?? null,
+        ports: scanOptionsRef.current.ports ?? null,
+      }));
+    } catch (err) {
+      console.error("scheduler time change failed:", err);
     }
   }, []);
 
@@ -660,6 +677,7 @@ function App() {
         schedulerStatus={osScheduler}
         schedulerError={schedulerError}
         onSchedulerToggle={handleSchedulerToggle}
+        onSchedulerTimeChange={handleSchedulerTimeChange}
         onClose={() => setSettingsOpen(false)}
         onSave={updateScanOptions}
       />

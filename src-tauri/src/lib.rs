@@ -1560,6 +1560,10 @@ const BG_RESULT_FILE: &str = "bg_last_result.json";
 struct SchedulerStatus {
     /// True when the OS scheduler holds a registered task/unit/agent.
     registered: bool,
+    /// Persisted schedule time ("HH:MM" local), when a config exists on
+    /// disk — lets the UI show and edit the active slot instead of assuming
+    /// one (issue #167). Null while no schedule is registered.
+    time: Option<String>,
     next_run_unix: Option<u64>,
     last_result_unix: Option<u64>,
     last_host_count: Option<usize>,
@@ -1669,6 +1673,9 @@ async fn scheduler_status(app: AppHandle) -> Result<SchedulerStatus, String> {
     // unregistered instead of "registered forever". Linux/Windows keep the
     // registration-file semantics (their register/unregister already surface
     // errors), so the cfg keeps those paths untouched.
+    // Issue #167: capture the persisted time before `config` is consumed by
+    // the platform check below.
+    let saved_time = config.as_ref().map(|c| c.time.clone());
     #[cfg(target_os = "macos")]
     let registered = if config.is_some() {
         // #127: uid resolution failure surfaces instead of silently probing
@@ -1682,6 +1689,7 @@ async fn scheduler_status(app: AppHandle) -> Result<SchedulerStatus, String> {
     let registered = config.is_some();
     Ok(SchedulerStatus {
         registered,
+        time: saved_time,
         next_run_unix: next,
         last_result_unix: bg.as_ref().map(|r| r.ran_at_unix),
         last_host_count: bg.as_ref().map(|r| r.host_count),

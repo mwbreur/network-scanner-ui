@@ -461,6 +461,8 @@ export interface SchedulerConfig {
 
 export interface OsSchedulerStatus {
   registered: boolean;
+  /** Persisted schedule time ("HH:MM" local) when a config exists on disk. */
+  time?: string | null;
   nextRunUnix: number | null;
   lastResultUnix: number | null;
   lastHostCount: number | null;
@@ -472,6 +474,7 @@ export async function schedulerStatus(): Promise<OsSchedulerStatus> {
   if (!isTauri) {
     return {
       registered: false,
+      time: null,
       nextRunUnix: null,
       lastResultUnix: null,
       lastHostCount: null,
