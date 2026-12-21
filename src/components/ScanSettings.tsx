@@ -80,7 +80,7 @@ export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitor
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-xl"
+        className="flex max-h-[calc(100dvh_-_2rem_-_env(safe-area-inset-bottom))] w-full max-w-md flex-col rounded-lg border border-border bg-card p-6 shadow-xl"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-label="Scan settings"
@@ -90,7 +90,7 @@ export function ScanSettings({ open, initialPorts, initialSubnet, initialMonitor
           Applied to the next scan. Leave a field empty for defaults.
         </p>
 
-        <div className="mt-4 space-y-4">
+        <div className="mt-4 min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain">
           <div>
             <label htmlFor="scan-ports" className="text-sm font-medium">
               Ports
