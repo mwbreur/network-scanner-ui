@@ -78,3 +78,47 @@ export function parseIpv6PrefixList(text: string): { prefixes: string[] } | { er
 export function mergeHostMaps<T>(base: Record<string, T>, extra: Record<string, T>): Record<string, T> {
   return { ...base, ...extra };
 }
+
+/**
+ * Parse an imported explicit IPv6 address list (issue #172): whitespace/comma
+ * separated single addresses, optional %zone suffix. Deduplicates
+ * case-insensitively; returns the first invalid entry as an error.
+ */
+export function parseIpv6AddressList(text: string): { addresses: string[] } | { error: string } {
+  const parts = text.split(/[\s,]+/).filter(Boolean);
+  const seen = new Set<string>();
+  for (const part of parts) {
+    if (!isValidIpv6Address(part)) return { error: `'${part}' is not a valid IPv6 address` };
+    seen.add(part.trim().toLowerCase());
+  }
+  return { addresses: [...seen] };
+}
+
+/** Backend coverage report (camelCase wire shape) for one candidate sweep. */
+export interface Ipv6CoverageReport {
+  prefix: string;
+  prefixLen: number;
+  /** 2^(128-len) as decimal text (u128-safe on the wire). */
+  totalAddrs: string;
+  sourceCounts: Record<string, number>;
+  candidates: number;
+  probed: number;
+  note: string;
+}
+
+/** Human-readable coverage lines for the scan UI. The limitation line must
+ * always be present — a candidate sample is never an exhaustive inventory. */
+export function formatIpv6Coverage(report: Ipv6CoverageReport): string[] {
+  const lines: string[] = [];
+  const sources = Object.entries(report.sourceCounts ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([source, count]) => `${source}: ${count}`);
+  lines.push(
+    `IPv6 candidates for ${report.prefix}/${report.prefixLen}: ${sources.length ? sources.join(", ") : "none"} → probed ${report.probed} of ${report.totalAddrs} possible addresses`
+  );
+  const note = report.note && report.note.trim()
+    ? report.note
+    : `Sampled ${report.candidates} candidates in ${report.prefix}/${report.prefixLen}; NOT an exhaustive inventory.`;
+  lines.push(note);
+  return lines;
+}

@@ -20,6 +20,7 @@ mod ipv6_discover;
 mod ipv6_discover_bsd;
 #[cfg(windows)]
 mod ipv6_discover_windows;
+mod ipv6_neighbour;
 mod mdns;
 mod profiles;
 mod scheduler;
@@ -192,6 +193,23 @@ pub struct Ipv6ScanResult {
     pub total_scanned: usize,
     pub subnet: String,
     pub cancelled: bool,
+}
+
+/// Result of one candidate-enriched IPv6 discovery sweep (issue #172): the
+/// coverage report states prefix size, per-source candidate counts and the
+/// probed count, and its note never implies a complete inventory.
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Ipv6CandidateScanResult {
+    pub hosts: HashMap<String, HostInfo>,
+    pub scan_time: u64,
+    pub total_scanned: usize,
+    pub subnet: String,
+    pub cancelled: bool,
+    pub coverage: ipv6_neighbour::CoverageReport,
+    /// Platform/source diagnostics (missing tools, skipped sources) — surfaced,
+    /// never silent.
+    pub diagnostics: Vec<String>,
 }
 
 #[derive(serde::Serialize, Clone, Debug)]
@@ -1219,6 +1237,165 @@ async fn scan_ipv6_prefix(
     })
 }
 
+/// Issue #172: candidate-enriched IPv6 discovery. Targets come from the OS
+/// neighbour cache, interface address tables and user-imported explicit lists
+/// (validated here in Rust), deduplicated with provenance, then probed with the
+/// same bounded-parallel sweep, busy gate and cancellation as the capped prefix
+/// mode. The capped enumeration remains available untouched via
+/// scan_ipv6_prefix; this path ADDS real-host discovery without pretending the
+/// candidate sample is exhaustive.
+#[tauri::command]
+// Tauri commands flatten every parameter onto the invoke payload; this
+// signature mirrors the frontend contract in src/lib/backend.ts (#172), so
+// grouping args into a struct would change the wire format for no gain.
+#[allow(clippy::too_many_arguments)]
+async fn scan_ipv6_candidates(
+    app: AppHandle,
+    state: State<'_, ScanStateMutex>,
+    prefix: String,
+    ports: Option<Vec<u16>>,
+    interface_name: Option<String>,
+    timeout_ms: Option<u64>,
+    concurrency: Option<usize>,
+    extra_addresses: Option<Vec<String>>,
+) -> Result<Ipv6CandidateScanResult, String> {
+    let ports = validate_ports(ports)?;
+    let (timeout_ms, concurrency) = validate_scan_limits(timeout_ms, concurrency)?;
+    // Validate the imported explicit list in Rust before any probing happens.
+    let extra = crate::profiles::validate_ipv6_addresses(&extra_addresses.unwrap_or_default())?;
+    let started = Instant::now();
+    let start_time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_millis() as u64;
+
+    // Same busy gate and user-stop token semantics as the prefix sweep (#73/#117).
+    {
+        let mut scan_state = state.lock().map_err(|e| e.to_string())?;
+        match v6_start_decision(
+            scan_state.is_scanning,
+            scan_state.ipv6_scanning,
+            scan_state.user_stopped,
+        ) {
+            V6StartDecision::RefuseBusy => return Err("Scan already in progress".to_string()),
+            V6StartDecision::CancelledByUser => {
+                let coverage = ipv6_neighbour::coverage_report(
+                    &prefix,
+                    &std::collections::BTreeMap::new(),
+                    0,
+                    0,
+                )?;
+                return Ok(Ipv6CandidateScanResult {
+                    hosts: HashMap::new(),
+                    scan_time: started.elapsed().as_millis() as u64,
+                    total_scanned: 0,
+                    subnet: prefix,
+                    cancelled: true,
+                    coverage,
+                    diagnostics: vec![],
+                });
+            }
+            V6StartDecision::Start => {
+                scan_state.ipv6_scanning = true;
+                scan_state.should_stop = false;
+            }
+        }
+    } // guard dropped before any await: the command future stays Send
+
+    // Collect discovery sources (fast, synchronous subprocess/file reads).
+    let neighbour = ipv6_neighbour::collect_neighbour_cache();
+    let (interface_addrs, iface_diag) = ipv6_neighbour::collect_interface_addresses();
+    let mut diagnostics = neighbour.diagnostics;
+    diagnostics.extend(iface_diag);
+    let candidate_set =
+        ipv6_neighbour::build_candidates(&prefix, &neighbour.entries, &interface_addrs, &extra)?;
+    if candidate_set.off_prefix > 0 {
+        // Honest coverage: discovered addresses outside the requested prefix are
+        // reported, never silently dropped.
+        diagnostics.push(format!(
+            "{} discovered IPv6 address(es) fell outside {} and were not probed",
+            candidate_set.off_prefix, prefix
+        ));
+    }
+
+    // Resolve link-local scope names for candidates whose source gave none.
+    let mut targets: Vec<(std::net::Ipv6Addr, Option<String>)> = Vec::new();
+    let mut unresolved = 0usize;
+    for cand in &candidate_set.targets {
+        let iface = match cand.iface.as_deref().filter(|s| !s.is_empty()) {
+            Some(name) => Some(name.to_string()),
+            None if ipv6::classify_prefix(cand.addr) == "link-local" => {
+                match ipv6::interface_for_linklocal(&cand.addr, interface_name.as_deref()) {
+                    Some(name) => Some(name),
+                    None => {
+                        unresolved += 1;
+                        continue; // scope unresolvable: never probe with a fake scope
+                    }
+                }
+            }
+            _ => None,
+        };
+        targets.push((cand.addr, iface));
+    }
+    if unresolved > 0 {
+        diagnostics.push(format!(
+            "{unresolved} link-local candidates had no resolvable interface scope and were skipped"
+        ));
+    }
+
+    let on_progress = |current: usize, total: usize, current_ip: &str| {
+        let _ = app.emit(
+            "scan-progress",
+            ScanProgress {
+                current,
+                total,
+                current_ip: current_ip.to_string(),
+                is_scanning: true,
+                start_time,
+                end_time: None,
+            },
+        );
+    };
+    let should_stop = || {
+        state.lock().map(|s| s.should_stop).unwrap_or(true) // lost state ⇒ treat as cancelled
+    };
+    // Candidate count for the coverage report, captured before the sweep moves
+    // the target list into the probe tasks.
+    let candidate_count = targets.len();
+    let outcome_result = ipv6::sweep_targets(
+        targets,
+        &prefix,
+        &ports,
+        timeout_ms,
+        concurrency,
+        &on_progress,
+        &should_stop,
+    )
+    .await;
+
+    let elapsed = started.elapsed().as_millis() as u64;
+    {
+        let mut scan_state = state.lock().map_err(|e| e.to_string())?;
+        scan_state.ipv6_scanning = false;
+        scan_state.should_stop = false;
+    }
+    let outcome = outcome_result?;
+    let coverage = ipv6_neighbour::coverage_report(
+        &prefix,
+        &candidate_set.source_counts,
+        candidate_count,
+        outcome.scanned,
+    )?;
+    Ok(Ipv6CandidateScanResult {
+        hosts: outcome.found.into_iter().collect(),
+        scan_time: elapsed,
+        total_scanned: outcome.scanned,
+        subnet: prefix,
+        cancelled: outcome.cancelled,
+        coverage,
+        diagnostics,
+    })
+}
 /// Multicast discovery listen window (issue #46), in the same validate-then-use
 /// spirit as timeout-ms/concurrency for scans.
 const MIN_MULTICAST_LISTEN_MS: u64 = 500;
@@ -1483,6 +1660,7 @@ pub fn run() {
             snapshot_device_timelines,
             discover_ipv6_prefixes,
             scan_ipv6_prefix,
+            scan_ipv6_candidates,
             discover_multicast,
             fingerprint_host_cmd,
             scheduler_status,

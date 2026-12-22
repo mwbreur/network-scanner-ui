@@ -143,12 +143,23 @@ export function ProfilePanel({ open, defaultSubnet, onClose, onPickProfile }: Pr
               <textarea
                 className="mt-1 w-full rounded border border-border bg-background px-2 py-1 font-mono"
                 rows={3}
-                value={editing.targets.join("\n")}
-                onChange={(e) => setEditing({ ...editing, targets: e.target.value.split("\n").filter((l) => l.trim()) })}
-              />
-            </label>
-            <label className="block text-sm">
-              <span className="text-muted-foreground">Ports (comma-separated)</span>
+              value={editing.targets.join("\n")}
+              onChange={(e) => setEditing({ ...editing, targets: e.target.value.split("\n").filter((l) => l.trim()) })}
+            />
+          </label>
+          {/* Issue #172: explicit IPv6 host list imported into the profile.
+              Validated by validateProfile (mirrors the Rust validator). */}
+          <label className="block text-sm">
+            <span className="text-muted-foreground">IPv6 hosts (one per line, optional %zone) — candidate discovery</span>
+            <textarea
+              className="mt-1 w-full rounded border border-border bg-background px-2 py-1 font-mono"
+              rows={3}
+              value={(editing.ipv6Addresses ?? []).join("\n")}
+              onChange={(e) => setEditing({ ...editing, ipv6Addresses: e.target.value.split("\n").map((l) => l.trim()).filter(Boolean) })}
+            />
+          </label>
+          <label className="block text-sm">
+            <span className="text-muted-foreground">Ports (comma-separated)</span>
               <input
                 className="mt-1 w-full rounded border border-border bg-background px-2 py-1 font-mono"
                 value={editing.ports.join(", ")}
@@ -174,6 +185,9 @@ export function ProfilePanel({ open, defaultSubnet, onClose, onPickProfile }: Pr
                 <div>
                   <p className="text-sm font-medium">{p.name}</p>
                   <p className="font-mono text-xs text-muted-foreground">{p.targets.join(", ")} · {p.ports.length} ports</p>
+                  {p.ipv6Addresses && p.ipv6Addresses.length > 0 && (
+                    <p className="text-xs text-muted-foreground">+{p.ipv6Addresses.length} imported IPv6 hosts</p>
+                  )}
                 </div>
                 <div className="flex gap-1">
                   <Button size="sm" variant="ghost" onClick={() => onPickProfile(p)}>Scan</Button>

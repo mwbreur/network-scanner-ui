@@ -32,6 +32,11 @@ pub struct ScanProfile {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub concurrency: Option<usize>,
+    /// Explicit IPv6 host addresses imported by the user (issue #172). Each is
+    /// a single address ("fd00::abc" or "fe80::1%eth0"); optional field so
+    /// older profile files round-trip unchanged.
+    #[serde(default)]
+    pub ipv6_addresses: Vec<String>,
 }
 
 /// Versioned container for profile import/export.
@@ -174,6 +179,9 @@ pub fn validate_profile(profile: &ScanProfile) -> Result<ScanProfile, String> {
     // Expansion validates CIDRs and enforces the address cap; the deduped set
     // is recomputed by the caller when the scan actually starts.
     expand_targets(&trimmed_targets)?;
+    // Issue #172: imported explicit v6 list — validate each entry, dedupe,
+    // enforce the 256-address ceiling (mirrors ipv6_neighbour::MAX_EXPLICIT_IPV6).
+    let ipv6 = validate_ipv6_addresses(&profile.ipv6_addresses)?;
 
     Ok(ScanProfile {
         name: name.to_string(),
@@ -181,7 +189,30 @@ pub fn validate_profile(profile: &ScanProfile) -> Result<ScanProfile, String> {
         ports: ports.into_iter().collect(),
         timeout_ms: profile.timeout_ms,
         concurrency: profile.concurrency,
+        ipv6_addresses: ipv6,
     })
+}
+
+/// Validate an imported explicit IPv6 address list (issue #172): every entry
+/// must be a usable unicast v6 address (optional %zone), deduplicated and held
+/// under the hard ceiling. Returns the normalized (trimmed) list.
+pub fn validate_ipv6_addresses(list: &[String]) -> Result<Vec<String>, String> {
+    if list.len() > crate::ipv6_neighbour::MAX_EXPLICIT_IPV6 {
+        return Err(format!(
+            "IPv6 address list exceeds the {}-address cap",
+            crate::ipv6_neighbour::MAX_EXPLICIT_IPV6
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for raw in list {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        crate::ipv6_neighbour::parse_explicit_address(trimmed)?;
+        seen.insert(trimmed.to_string());
+    }
+    Ok(seen.into_iter().collect())
 }
 
 /// CIDR mask for a prefix length in /0../32. Written to avoid shift overflow:
@@ -261,6 +292,7 @@ pub fn preset_quick_discovery(targets: Vec<String>) -> ScanProfile {
         ports: vec![80, 443],
         timeout_ms: Some(300),
         concurrency: Some(32),
+        ipv6_addresses: vec![],
     }
 }
 
@@ -272,6 +304,7 @@ pub fn preset_standard_inventory(targets: Vec<String>) -> ScanProfile {
         ports: vec![22, 80, 443, 445, 3389, 8080],
         timeout_ms: Some(1_000),
         concurrency: Some(16),
+        ipv6_addresses: vec![],
     }
 }
 
@@ -286,6 +319,7 @@ mod tests {
             ports,
             timeout_ms: None,
             concurrency: None,
+            ipv6_addresses: vec![],
         }
     }
 
@@ -465,5 +499,33 @@ mod tests {
         for p in [&quick, &standard] {
             validate_profile(p).expect("presets must validate");
         }
+    }
+
+    #[test]
+    fn ipv6_address_list_round_trips_and_validates() {
+        // Issue #172: imported explicit v6 list survives the JSON round-trip.
+        let mut p = profile(vec!["192.168.1.0/30"], vec![80]);
+        p.ipv6_addresses = vec![
+            "fd12::a1b2".into(),
+            "fe80::1%eth0".into(),
+            "fd12::a1b2".into(),
+        ];
+        let ok = validate_profile(&p).unwrap();
+        assert_eq!(
+            ok.ipv6_addresses,
+            vec!["fd12::a1b2", "fe80::1%eth0"],
+            "deduped and trimmed"
+        );
+        let expected = ok.ipv6_addresses.clone(); // captured before the move into ProfileFile
+        let json = serde_json::to_string(&ProfileFile::new(vec![ok])).unwrap();
+        let back: ProfileFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.profiles[0].ipv6_addresses, expected);
+        // Older files without the field deserialize with the empty default.
+        let legacy = serde_json::from_str::<ScanProfile>(r#"{"name":"old","targets":["192.168.1.0/24"],"ports":[80],"timeout_ms":null,"concurrency":null}"#).unwrap();
+        assert!(legacy.ipv6_addresses.is_empty());
+        // Garbage entries are rejected; prefixes-in-the-list are rejected too.
+        let mut bad = profile(vec!["192.168.1.0/30"], vec![80]);
+        bad.ipv6_addresses = vec!["fd12::/64".into()];
+        assert!(validate_profile(&bad).is_err());
     }
 }

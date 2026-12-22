@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
-import { getSavedState, startScan as runScan, stopScan as runStopScan, preflightScan, scanIpv6Prefix, isTauri } from "@/lib/backend";
+import { getSavedState, startScan as runScan, stopScan as runStopScan, preflightScan, scanIpv6Prefix, scanIpv6Candidates, isTauri } from "@/lib/backend";
 import { ProfilePanel } from "@/components/ProfilePanel";
 import type { ScanProfile } from "@/lib/profiles";
 import type { ScanOptions, SelectedIpv6Prefix } from "@/lib/backend";
@@ -29,7 +29,7 @@ import {
   saveDeviceRegistry,
   resolveDeviceIdentity,
 } from "@/lib/device-identity";
-import { mergeHostMaps } from "@/lib/ipv6";
+import { formatIpv6Coverage, mergeHostMaps } from "@/lib/ipv6";
 import { useScheduleRunner } from "@/hooks/useScheduleRunner";
 import { schedulerStatus as fetchSchedulerStatus, enableScheduler, disableScheduler, discoverMulticast, type OsSchedulerStatus } from "@/lib/backend";
 import { mergeDiscoveredDevices } from "@/lib/discovery-merge";
@@ -151,6 +151,8 @@ function App() {
   const alerts = useAlerts();
   // Summary of the last completed scan, shown as a transient toast.
   const [scanSummary, setScanSummary] = useState<{ added: number; modified: number; unchanged: number; removed: number } | null>(null);
+  // Issue #172: coverage lines from candidate-enriched IPv6 discovery (last scan only).
+  const [v6CoverageLines, setV6CoverageLines] = useState<string[]>([]);
   // True when the most recent scan ended via Stop/cancel (#79d): rendering
   // must not report unprobed hosts as removed for a scan without coverage.
   const [scanWasCancelled, setScanWasCancelled] = useState(false);
@@ -267,6 +269,7 @@ function App() {
       selectedHost: null,
     }));
     setScanSummary(null);
+    setV6CoverageLines([]);
 
     try {
       // Progress arrives via Tauri events on the desktop, or from the
@@ -293,6 +296,8 @@ function App() {
       // Issue #117: a cancel token set during IPv4 zeroes the remaining-prefix
       // plan before ANY prefix launches.
       const plannedPrefixes = planRemainingPrefixes(v6Prefixes, cancelledScanRef.current);
+      // Issue #172 coverage lines gathered across all selected prefixes.
+      const v6CoverageLines: string[] = [];
       if (v6Prefixes.length > 0) {
           for (const selectedPrefix of plannedPrefixes) {
           if (!continuePrefixLoop(cancelledScanRef.current)) break; // stop observed mid-loop
@@ -312,12 +317,37 @@ function App() {
             );
             result.hosts = mergeHostMaps(result.hosts, v6.hosts);
             if (v6.cancelled) cancelledScanRef.current = true;
+            // Issue #172: candidate-enriched discovery ADDS real hosts the capped
+            // sample misses (neighbour cache, interface tables, imported lists).
+            if (!cancelledScanRef.current) {
+              try {
+                const cand = await scanIpv6Candidates(
+                  selectedPrefix.prefix,
+                  (progress) => {
+                    if (generation !== scanGenRef.current || cancelledScanRef.current) return;
+                    setState((prev) => ({ ...prev, scanProgress: progress }));
+                  },
+                  profile.ports,
+                  selectedPrefix.interface,
+                  profile.timeoutMs,
+                  profile.concurrency,
+                  scanOptionsRef.current.ipv6Addresses
+                );
+                result.hosts = mergeHostMaps(result.hosts, cand.hosts);
+                v6CoverageLines.push(...formatIpv6Coverage(cand.coverage));
+                for (const d of cand.diagnostics) console.warn(`IPv6 candidate source: ${d}`);
+                if (cand.cancelled) cancelledScanRef.current = true;
+              } catch (e) {
+                console.warn(`IPv6 candidate discovery failed (${selectedPrefix.prefix}):`, e);
+              }
+            }
           } catch (e) {
             console.warn(`IPv6 prefix scan failed (${selectedPrefix.prefix}${selectedPrefix.interface ? `%${selectedPrefix.interface}` : ""}):`, e);
           }
         }
         result.totalScanned = Object.keys(result.hosts).length;
       }
+      setV6CoverageLines(v6CoverageLines);
 
       // A scan stopped via Stop returns only the hosts found so far; persistScanOutcome
       // marks it "cancelled" and keeps the old baseline (no mass-removal false positives).
@@ -398,7 +428,7 @@ function App() {
   const launchProfileScan = useCallback((profile: ScanProfile) => {
     setPendingProfile(null);
     // Profile scans keep any user-selected IPv6 prefixes (issue #14).
-    const options: ScanOptions = { ports: profile.ports, targets: profile.targets, timeoutMs: profile.timeoutMs ?? undefined, concurrency: profile.concurrency ?? undefined, ipv6Prefixes: scanOptionsRef.current.ipv6Prefixes };
+    const options: ScanOptions = { ports: profile.ports, targets: profile.targets, timeoutMs: profile.timeoutMs ?? undefined, concurrency: profile.concurrency ?? undefined, ipv6Prefixes: scanOptionsRef.current.ipv6Prefixes, ipv6Addresses: profile.ipv6Addresses };
     scanOptionsRef.current = options;
     setScanOptions(options);
     localStorage.setItem("nsr-scan-options", JSON.stringify(options));
@@ -656,6 +686,11 @@ function App() {
               <span className="font-medium text-muted-foreground">{scanSummary.unchanged}</span> unchanged ·{' '}
               <span className="font-medium text-destructive">−{scanSummary.removed}</span> removed
             </p>
+            {v6CoverageLines.length > 0 && (
+              <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+                {v6CoverageLines.map((line) => (<p key={line}>{line}</p>))}
+              </div>
+            )}
           </div>
         </div>
       )}
