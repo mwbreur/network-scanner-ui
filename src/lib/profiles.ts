@@ -1,6 +1,7 @@
 // Scan profiles (issue #16): local persistence, presets and import/export.
 // The Rust backend re-validates everything server-side; these checks exist
 // only to give fast, actionable feedback in the UI.
+import { isValidIpv6Address } from "./ipv6";
 
 export const PROFILE_SCHEMA_VERSION = 1;
 export const MAX_TOTAL_TARGETS = 4096;
@@ -8,6 +9,8 @@ export const MIN_PREFIX = 16;
 export const MAX_PREFIX = 30;
 export const MAX_PORTS = 256;
 export const MAX_CONCURRENCY = 64;
+/** Mirrors src-tauri profiles.rs validate_ipv6_addresses ceiling (#172). */
+export const MAX_IPV6_LIST = 256;
 
 export interface ScanProfile {
   name: string;
@@ -15,6 +18,8 @@ export interface ScanProfile {
   ports: number[];
   timeoutMs?: number | null;
   concurrency?: number | null;
+  /** Explicit imported IPv6 host addresses (#172); optional for old files. */
+  ipv6Addresses?: string[];
 }
 
 export interface ProfileFile {
@@ -42,6 +47,7 @@ export function toWire(p: ScanProfile) {
     ports: p.ports,
     timeout_ms: p.timeoutMs ?? null,
     concurrency: p.concurrency ?? null,
+    ipv6_addresses: p.ipv6Addresses ?? [],
   };
 }
 
@@ -58,6 +64,13 @@ function fromWire(raw: Record<string, unknown>): ScanProfile {
       : typeof raw.timeoutMs === "number" ? raw.timeoutMs
       : null,
     concurrency: typeof raw.concurrency === "number" ? raw.concurrency : null,
+    // Issue #172: explicit v6 list — accept snake and camel spellings; absent
+    // means empty (older profile files round-trip unchanged).
+    ipv6Addresses: Array.isArray(raw.ipv6_addresses)
+      ? raw.ipv6_addresses.map(String)
+      : Array.isArray(raw.ipv6Addresses)
+        ? raw.ipv6Addresses.map(String)
+        : [],
   };
 }
 
@@ -126,7 +139,23 @@ export function validateProfile(p: ScanProfile): { error: string } | { profile: 
     }
   }
   const ports = [...new Set(p.ports)].sort((a, b) => a - b);
-  return { profile: { name, targets: p.targets.map((t) => t.trim()), ports, timeoutMs: p.timeoutMs ?? null, concurrency: p.concurrency ?? null } };
+  // Issue #172: imported explicit v6 list mirrors the Rust validator.
+  const ipv6 = p.ipv6Addresses ?? [];
+  if (ipv6.length > MAX_IPV6_LIST) {
+    return { error: `IPv6 address list exceeds the ${MAX_IPV6_LIST}-address cap` };
+  }
+  const normalizedIpv6: string[] = [];
+  for (const raw of ipv6) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (!isValidIpv6Address(trimmed)) {
+      return { error: `'${trimmed}' is not a valid IPv6 address` };
+    }
+    if (!normalizedIpv6.some((a) => a.toLowerCase() === trimmed.toLowerCase())) {
+      normalizedIpv6.push(trimmed);
+    }
+  }
+  return { profile: { name, targets: p.targets.map((t) => t.trim()), ports, timeoutMs: p.timeoutMs ?? null, concurrency: p.concurrency ?? null, ipv6Addresses: normalizedIpv6 } };
 }
 
 // ---- presets ----

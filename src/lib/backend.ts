@@ -4,6 +4,7 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { toPreflight, toWire, validateProfile, type PreflightSummary, type ScanProfile } from "@/lib/profiles";
 import { ipv6PrefixFromWire } from "@/lib/wire";
+import type { Ipv6CoverageReport } from "@/lib/ipv6";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { resolveDemoTargets, DEMO_LOCAL_LAST_OCTET } from "@/lib/demo-targets";
 import type { HostInfo, MulticastDiscoveryResult, ScanProgress, ScanResult } from "@/types";
@@ -70,6 +71,8 @@ export interface ScanOptions {
   concurrency?: number;
   /** Explicit IPv6 prefixes to sweep after the IPv4 scan (issue #14). */
   ipv6Prefixes?: SelectedIpv6Prefix[];
+  /** Explicit imported IPv6 addresses for candidate enrichment (#172). */
+  ipv6Addresses?: string[];
   /** Opt-in read-only mDNS listen merged into the next scan (issue #46). */
   mdns?: boolean;
   /** Opt-in read-only SSDP M-SEARCH merged into the next scan (issue #46). */
@@ -540,4 +543,91 @@ export async function discoverMulticast(
     );
   }
   return { devices, durationMs: timeoutMs ?? 2500 };
+}
+
+/** Coverage-carrying result of one candidate-enriched IPv6 sweep (issue #172). */
+export interface Ipv6CandidateScanBackendResult {
+  hosts: Record<string, HostInfo>;
+  scanTime: number;
+  totalScanned: number;
+  subnet: string;
+  cancelled: boolean;
+  coverage: Ipv6CoverageReport;
+  diagnostics: string[];
+}
+
+/**
+ * Issue #172: candidate-enriched IPv6 discovery — targets from the OS
+ * neighbour cache, interface tables and imported explicit lists. Distinct from
+ * scanIpv6Prefix (capped enumeration) and additive to it; coverage reporting
+ * states plainly that the sample is not exhaustive.
+ */
+export async function scanIpv6Candidates(
+  prefix: string,
+  onProgress: (p: ScanProgress) => void,
+  ports?: number[],
+  interfaceName?: string,
+  timeoutMs?: number,
+  concurrency?: number,
+  extraAddresses?: string[],
+): Promise<Ipv6CandidateScanBackendResult> {
+  const started = Date.now();
+  if (isTauri) {
+    const listen = await tauriListen("scan-progress", (event) => {
+      const p = event.payload as ScanProgress;
+      if (p.startTime >= started - 1000) onProgress(p);
+    });
+    try {
+      const rows = await tauriInvoke<Ipv6CandidateScanBackendResult>("scan_ipv6_candidates", {
+        prefix,
+        ports: ports ?? null,
+        interfaceName: interfaceName ?? null,
+        timeoutMs: timeoutMs ?? null,
+        concurrency: concurrency ?? null,
+        extraAddresses: extraAddresses ?? null,
+      });
+      return {
+        hosts: rows.hosts,
+        scanTime: rows.scanTime,
+        totalScanned: rows.totalScanned,
+        subnet: rows.subnet,
+        cancelled: rows.cancelled,
+        coverage: rows.coverage,
+        diagnostics: rows.diagnostics ?? [],
+      };
+    } finally {
+      await listen();
+    }
+  }
+  // Demo mode: simulate a candidate sweep over the fake v6 hosts.
+  const wanted = ports && ports.length > 0 ? ports : [22, 80, 443];
+  const hosts: Record<string, HostInfo> = {};
+  let i = 0;
+  for (const [ip, openPorts] of DEMO_V6_HOSTS) {
+    i++;
+    const services: Record<string, string> = {};
+    for (const p of openPorts.filter((p) => wanted.includes(p))) {
+      services[String(p)] = p === 443 ? "HTTP/1.1 200 OK — demo v6 candidate" : "SSH-2.0-OpenSSH_9.6 (demo)";
+    }
+    hosts[ip] = { open_ports: openPorts.filter((p) => wanted.includes(p)), services, hostname: null, mac: null, tls: null, latency_ms: 2, vendor: null };
+    onProgress({ current: i, total: DEMO_V6_HOSTS.length, currentIp: ip, isScanning: true, startTime: started, endTime: undefined });
+  }
+  onProgress({ current: DEMO_V6_HOSTS.length, total: DEMO_V6_HOSTS.length, currentIp: prefix, isScanning: false, startTime: started, endTime: Date.now() });
+  return {
+    hosts,
+    scanTime: Date.now() - started,
+    totalScanned: Object.keys(hosts).length,
+    subnet: prefix,
+    cancelled: false,
+    coverage: {
+      prefix,
+      prefixLen: 64,
+      totalAddrs: "18446744073709551616",
+      sourceCounts: { "demo-candidates": DEMO_V6_HOSTS.length },
+      candidates: DEMO_V6_HOSTS.length,
+      probed: Object.keys(hosts).length,
+      note: `Demo sample of ${DEMO_V6_HOSTS.length} candidates in ${prefix}; NOT an exhaustive inventory.`,
+    },
+    diagnostics: [],
+  };
 }

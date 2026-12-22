@@ -661,8 +661,6 @@ pub async fn scan_prefix(
     on_progress: &(dyn Fn(usize, usize, &str) + Sync),
     should_stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<PrefixScanOutcome, String> {
-    use tokio::sync::Semaphore;
-
     let (network, len) = parse_prefix(prefix)?;
     // Guardrail: an explicit scope is required for broad prefixes. Link-local
     // is allowed at /64 (it is always a full /64); anything wider than a /64
@@ -673,15 +671,6 @@ pub async fn scan_prefix(
         return Err(format!("Unsupported scope '{scope}' for prefix {prefix}"));
     }
     let hosts = enumerate_prefix(network, len);
-    let total = hosts.len();
-    if should_stop() {
-        return Ok(PrefixScanOutcome {
-            found: vec![],
-            scanned: 0,
-            total,
-            cancelled: true,
-        });
-    }
     let link_local_interface = if scope == "link-local" {
         Some(interface_for_linklocal(&network, requested_interface).ok_or_else(|| {
             format!(
@@ -693,18 +682,41 @@ pub async fn scan_prefix(
     };
     // The resolved name is cloned into each task; concurrent workers therefore
     // never race on shared mutable state and each keeps its own %scope suffix.
-    let iface_owned = link_local_interface; // moved into each task's closure
-    let ports_owned: Vec<u16> = ports.to_vec(); // owned per-task copy (no lifetime escape)
+    let targets: Vec<(Ipv6Addr, Option<String>)> = hosts
+        .into_iter()
+        .map(|addr| (addr, link_local_interface.clone()))
+        .collect();
+    sweep_targets(targets, prefix, ports, timeout_ms, concurrency, on_progress, should_stop).await
+}
+
+/// Probe an explicit list of (address, interface) targets with bounded parallel
+/// probes and live progress — shared by the capped prefix sweep (issue #56) and
+/// the candidate-enrichment discovery path (issue #172). Same semaphore gate
+/// and stop-poll semantics: queued probes never start after Stop, outstanding
+/// ones abort promptly.
+pub(crate) async fn sweep_targets(
+    targets: Vec<(Ipv6Addr, Option<String>)>,
+    prefix: &str,
+    ports: &[u16],
+    timeout_ms: u64,
+    concurrency: usize,
+    on_progress: &(dyn Fn(usize, usize, &str) + Sync),
+    should_stop: &(dyn Fn() -> bool + Sync),
+) -> Result<PrefixScanOutcome, String> {
+    use tokio::sync::Semaphore;
     const POLL_MS: u64 = 50;
+    let total = targets.len();
+    if should_stop() {
+        return Ok(PrefixScanOutcome { found: vec![], scanned: 0, total, cancelled: true });
+    }
     // Defensive clamp: internal callers may pass unvalidated widths.
     let concurrency = clamp_concurrency(Some(concurrency));
     let gate = Arc::new(Semaphore::new(concurrency.max(1)));
     let mut tasks = tokio::task::JoinSet::new();
 
-    for addr in hosts {
+    for (addr, iface) in targets {
         let gate = Arc::clone(&gate);
-        let iface = iface_owned.clone();
-        let ports = ports_owned.clone();
+        let ports: Vec<u16> = ports.to_vec(); // owned per-task copy (no lifetime escape)
         tasks.spawn(async move {
             // The permit bounds concurrent probes AND their enrichment stage.
             let _permit = gate.acquire().await.expect("semaphore never closed");
@@ -779,7 +791,7 @@ async fn probe_then_enrich(
 /// Best-effort interface name for link-local scoping. Uses the platform
 /// discovery path (sysfs on Linux, getifaddrs on macOS, GetAdaptersAddresses
 /// on Windows) so link-local scans are scoped on every supported OS.
-fn interface_for_linklocal(
+pub(crate) fn interface_for_linklocal(
     network: &Ipv6Addr,
     requested_interface: Option<&str>,
 ) -> Option<String> {
