@@ -29,6 +29,7 @@ export function SnapshotTab({
   onCompare,
   onDelete,
   onRetention,
+  onExportDiff,
 }: {
   snapshots: SnapshotSummary[];
   retention: number;
@@ -40,6 +41,8 @@ export function SnapshotTab({
   onCompare: () => void;
   onDelete: (id: string) => void;
   onRetention: (n: number) => void;
+  /** Issue #171: export the computed diff as HTML/CSV/JSON report. */
+  onExportDiff?: (format: "csv" | "json" | "html") => void;
 }) {
   return (
     <div className="space-y-4">
@@ -103,6 +106,13 @@ export function SnapshotTab({
               <span className="text-muted-foreground italic">removals not counted — an incomplete scan never implies device loss</span>
             )}
             <span className="text-muted-foreground">{diff.unchanged} unchanged</span>
+            {onExportDiff && (
+              <div className="ml-auto flex gap-1">
+                <Button variant="outline" size="sm" onClick={() => onExportDiff("html")}>HTML</Button>
+                <Button variant="outline" size="sm" onClick={() => onExportDiff("csv")}>CSV</Button>
+                <Button variant="outline" size="sm" onClick={() => onExportDiff("json")}>JSON</Button>
+              </div>
+            )}
           </div>
         </div>
       )}

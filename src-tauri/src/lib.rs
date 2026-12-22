@@ -30,6 +30,7 @@ mod ssdp;
 mod tls;
 #[cfg(unix)]
 mod unix_ifaddrs;
+mod webhook;
 
 const PORTS_TO_SCAN: &[u16] = &[22, 80, 443, 445, 3389, 8080];
 const MAX_PORTS: usize = 256;
@@ -1771,6 +1772,8 @@ pub fn run() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        // Issue #171: desktop alert notifications when running in the app.
+        .plugin(tauri_plugin_notification::init())
         // #127: tauri-plugin-shell was registered but never used anywhere in
         // src — a dead attack surface. Registration and the Cargo dependency
         // are dropped (no capability referenced it either).
@@ -1802,7 +1805,9 @@ pub fn run() {
             // Issue #169: opt-in SNMP inventory (disabled until configured).
             snmp_get_settings,
             snmp_save_settings,
-            snmp_query
+            snmp_query,
+            // Issue #171: alert webhook delivery (JSON POST, secrets redacted).
+            webhook::notify_webhook
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

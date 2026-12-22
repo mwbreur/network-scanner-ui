@@ -12,6 +12,7 @@ import {
   type AlertRules,
   type AlertState,
 } from "@/lib/alerts";
+import { maskWebhookUrl, retryableDeliveries, type DeliveryRecord, type RulesConfig } from "@/lib/alert-rules";
 
 const KIND_META: Record<AlertKind, { label: string; color: string; icon: string }> = {
   "new-device":    { label: "New device",     color: "text-emerald-400", icon: "+" },
@@ -38,9 +39,16 @@ interface AlertsPanelProps {
   onRulesChange: (rules: AlertRules) => void;
   onAcknowledge: (id?: string) => void;
   onClear: () => void;
+  /** Issue #171 surfaces. */
+  ruleConfig: RulesConfig;
+  deliveries: DeliveryRecord[];
+  onRuleConfigChange: (cfg: RulesConfig) => void;
+  onTestRule: (ruleId: string) => void;
+  onTestWebhook: () => void;
+  onRetryDelivery: (record: DeliveryRecord) => void;
 }
 
-export function AlertsPanel({ open, state, rules, onClose, onRulesChange, onAcknowledge, onClear }: AlertsPanelProps) {
+export function AlertsPanel({ open, state, rules, onClose, onRulesChange, onAcknowledge, onClear, ruleConfig, deliveries, onRuleConfigChange, onTestRule, onTestWebhook, onRetryDelivery }: AlertsPanelProps) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -122,6 +130,96 @@ export function AlertsPanel({ open, state, rules, onClose, onRulesChange, onAckn
                 );
               })}
             </ul>
+          )}
+        </div>
+
+        {/* Rule controls */}
+        {/* Configurable rules + delivery history (issue #171) */}
+        <div className="border-t border-border p-4">
+          <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Alert rules (#171)</h3>
+          <ul className="mt-2 space-y-1.5">
+            {ruleConfig.rules.map((rule) => (
+              <li key={rule.id} className="flex items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs">
+                <input
+                  type="checkbox"
+                  className="accent-primary"
+                  checked={rule.enabled}
+                  onChange={(e) => onRuleConfigChange({ ...ruleConfig, rules: ruleConfig.rules.map((r) => r.id === rule.id ? { ...r, enabled: e.target.checked } : r) })}
+                  aria-label={`Enable rule ${rule.name}`}
+                />
+                <Badge variant="outline" className={cn("px-1.5 py-0 text-[10px]",
+                  rule.severity === "critical" ? "text-red-400 border-red-500/40" : rule.severity === "warning" ? "text-amber-400 border-amber-500/40" : "text-sky-400 border-sky-500/40")}>
+                  {rule.severity}
+                </Badge>
+                <span className="min-w-0 flex-1 truncate">{rule.name}</span>
+                <button className="underline hover:no-underline text-muted-foreground" onClick={() => onTestRule(rule.id)}>
+                  test
+                </button>
+              </li>
+            ))}
+          </ul>
+          <label className="mt-2 flex items-center gap-2 text-xs">
+            <input
+              type="checkbox"
+              className="accent-primary"
+              checked={ruleConfig.quietHours.enabled}
+              onChange={(e) => onRuleConfigChange({ ...ruleConfig, quietHours: { ...ruleConfig.quietHours, enabled: e.target.checked } })}
+            />
+            Quiet hours {String(ruleConfig.quietHours.startHour).padStart(2, "0")}:00–{String(ruleConfig.quietHours.endHour).padStart(2, "0")}:00 (rules that respect them stay silent)
+          </label>
+          {/* Notification channels (#171): desktop/toast always available;
+              webhook optional, local-first — nothing leaves the device until a
+              URL is set. Credential note: stored in this app's local storage
+              and redacted in history/logs (see README). */}
+          <div className="mt-3 rounded-md border border-border bg-background p-2.5 text-xs">
+            <h4 className="font-medium uppercase tracking-wide text-muted-foreground">Notification channels</h4>
+            <p className="mt-1 text-muted-foreground">Desktop notification (app) · in-app toast (browser) — always on.</p>
+            <label className="mt-2 flex items-center gap-2">
+              <input
+                type="checkbox"
+                className="accent-primary"
+                checked={ruleConfig.channels.webhookEnabled}
+                onChange={(e) => onRuleConfigChange({ ...ruleConfig, channels: { ...ruleConfig.channels, webhookEnabled: e.target.checked } })}
+              />
+              Webhook (generic JSON POST)
+            </label>
+            <div className="mt-1.5 flex items-center gap-1.5">
+              <input
+                type="text"
+                className="min-w-0 flex-1 rounded border border-border bg-card px-2 py-1 font-mono text-[11px]"
+                placeholder="https://hooks.example/abc?token=…"
+                value={ruleConfig.channels.webhookUrl ?? ""}
+                onChange={(e) => onRuleConfigChange({ ...ruleConfig, channels: { ...ruleConfig.channels, webhookUrl: e.target.value.trim() || undefined } })}
+                aria-label="Webhook URL"
+              />
+              <Button variant="outline" size="sm" onClick={onTestWebhook}>Test</Button>
+            </div>
+            <p className="mt-1 text-muted-foreground">
+              Stored locally on this device only; secrets are redacted in history and logs ({maskWebhookUrl(ruleConfig.channels.webhookUrl)}).
+            </p>
+          </div>
+          {deliveries.length > 0 && (
+            <>
+              <h3 className="mt-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">Delivery history</h3>
+              <ul className="mt-1.5 space-y-1">
+                {deliveries.map((d) => {
+                  const retryable = retryableDeliveries(deliveries).some((r) => r.id === d.id);
+                  return (
+                    <li key={d.id} className="flex items-center gap-2 text-xs">
+                      <span className={cn("font-mono", d.status === "delivered" ? "text-emerald-400" : d.status === "failed" ? "text-red-400" : "text-amber-400")}>
+                        {d.status}
+                      </span>
+                      <span className="text-muted-foreground">{d.channel}</span>
+                      <span className="min-w-0 flex-1 truncate text-muted-foreground">{d.target}{d.error ? ` — ${d.error}` : ""}</span>
+                      <span className="shrink-0 text-muted-foreground">×{d.attempts}</span>
+                      {retryable && (
+                        <button className="underline hover:no-underline" onClick={() => onRetryDelivery(d)}>retry</button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
           )}
         </div>
 

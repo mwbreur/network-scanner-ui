@@ -164,3 +164,88 @@ ${rows}
 </body>
 </html>`;
 }
+
+// ---------- scan-diff report export (issue #171) ----------
+// Pure builders take every input explicitly, so output is deterministic and
+// testable; the caller supplies generatedAt/scope metadata. Reports always
+// document timestamp, scan scope and incomplete-data status.
+
+import type { ScanDiffDetail } from "@/lib/snapshots";
+
+export interface DiffReportMeta {
+  /** ISO timestamp of report generation (caller-supplied → deterministic). */
+  generatedAt: string;
+  /** Scope description of both scans: subnet + status of each snapshot. */
+  baseline: { label: string; status: string } | null;
+  candidate: { label: string; status: string };
+  incompleteData: boolean;
+}
+
+export interface DiffReport {
+  meta: DiffReportMeta;
+  diff: ScanDiffDetail;
+}
+
+
+export function diffReportJson(report: DiffReport): string {
+  const stable = {
+    generatedAt: report.meta.generatedAt,
+    scope: {
+      baseline: report.meta.baseline,
+      candidate: report.meta.candidate,
+      incompleteData: report.meta.incompleteData,
+    },
+    added: report.diff.added,
+    removed: report.diff.removed, // null = unknown (incomplete data), never fabricated
+    modified: report.diff.modified,
+    counts: report.diff.counts,
+  };
+  return JSON.stringify(stable, null, 2);
+}
+
+export function diffReportCsv(report: DiffReport): string {
+  const lines: string[] = [];
+  const pushRow = (...cells: string[]) => lines.push(cells.map(csvEscape).join(","));
+  pushRow("generated_at", report.meta.generatedAt);
+  pushRow("baseline_scope", report.meta.baseline ? `${report.meta.baseline.label} (${report.meta.baseline.status})` : "none");
+  pushRow("candidate_scope", `${report.meta.candidate.label} (${report.meta.candidate.status})`);
+  pushRow("incomplete_data", report.meta.incompleteData ? "yes" : "no");
+  pushRow("");
+  pushRow("section", "ip", "detail");
+  for (const ip of report.diff.added) pushRow("added", ip, "");
+  if (report.diff.removed === null) pushRow("removed-unknown", "", "baseline/candidate incomplete — removals not trustworthy");
+  else for (const ip of report.diff.removed) pushRow("removed", ip, "");
+  for (const m of report.diff.modified) pushRow("modified", m.ip, m.changes.join("; "));
+  return `\uFEFF${lines.join("\n")}`;
+}
+
+export function diffReportHtml(report: DiffReport): string {
+  const section = (title: string, rows: string[]) =>
+    `<h2>${escapeHtml(title)} (${rows.length})</h2>` +
+    (rows.length === 0 ? '<p class="muted">none</p>' : `<ul>${rows.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>`);
+  const removedRows = report.diff.removed ?? [];
+  const removalNote = report.diff.removed === null
+    ? '<p class="warn">Removals unknown — one scan was incomplete, so missing hosts are NOT reported as removals.</p>'
+    : "";
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Scan diff — ${escapeHtml(report.meta.generatedAt)}</title>
+<style>body{font-family:ui-sans-serif,system-ui,sans-serif;margin:2rem;max-width:60rem}h1{font-size:1.4rem}.muted{color:#6b7280}.warn{background:rgba(245,158,11,.12);border:1px solid #f59e0b;border-radius:8px;padding:.75rem 1rem}li{margin:.2rem 0}</style></head>
+<body>
+<h1>Scan comparison report</h1>
+<p class="muted">Generated ${escapeHtml(report.meta.generatedAt)} · Baseline: ${escapeHtml(report.meta.baseline ? `${report.meta.baseline.label} (${report.meta.baseline.status})` : "none")} · Candidate: ${escapeHtml(report.meta.candidate.label)} (${escapeHtml(report.meta.candidate.status)})${report.meta.incompleteData ? " · <b>incomplete data</b>" : ""}</p>
+${removalNote}
+${section("Added devices", report.diff.added)}
+${section("Removed devices", removedRows)}
+<h2>Modified devices (${report.diff.modified.length})</h2>
+<ul>${report.diff.modified.map((m) => `<li><b>${escapeHtml(m.ip)}</b>: ${escapeHtml(m.changes.join("; "))}</li>`).join("") || '<p class="muted">none</p>'}</ul>
+<p class="muted">Counts — added ${report.diff.counts.added}, modified ${report.diff.counts.modified}, unchanged ${report.diff.counts.unchanged}.</p>
+</body></html>`;
+}
+
+/** Trigger a download of the diff report in the chosen format (UI action). */
+export function exportDiffReport(report: DiffReport, format: "csv" | "json" | "html"): void {
+  const stamp = report.meta.generatedAt.slice(0, 19).replace(/[:T]/g, "-");
+  if (format === "json") download(`scan-diff-${stamp}.json`, diffReportJson(report), "application/json");
+  else if (format === "html") download(`scan-diff-${stamp}.html`, diffReportHtml(report), "text/html");
+  else download(`scan-diff-${stamp}.csv`, diffReportCsv(report), "text/csv");
+}

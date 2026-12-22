@@ -546,6 +546,7 @@ export async function discoverMulticast(
 }
 
 /** Coverage-carrying result of one candidate-enriched IPv6 sweep (issue #172). */
+/** Coverage-carrying result of one candidate-enriched IPv6 sweep (issue #172). */
 export interface Ipv6CandidateScanBackendResult {
   hosts: Record<string, HostInfo>;
   scanTime: number;
@@ -630,4 +631,12 @@ export async function scanIpv6Candidates(
     },
     diagnostics: [],
   };
+}
+
+/** Issue #171: deliver one alert to a configured webhook (JSON POST from Rust).
+ * Secrets in the URL are redacted server-side; demo mode returns a simulated
+ * failure so UI flows stay exercisable offline. */
+export async function notifyWebhook(url: string, payload: unknown): Promise<{ ok: boolean; status: number }> {
+  if (!isTauri) return { ok: false, status: 0 };
+  return tauriInvoke("notify_webhook", { url, payload: JSON.stringify(payload) });
 }
