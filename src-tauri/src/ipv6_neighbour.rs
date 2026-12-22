@@ -372,7 +372,9 @@ pub fn collect_neighbour_cache() -> NeighbourSource {
         // explicit + interface-table sources still work.
         NeighbourSource {
             entries: vec![],
-            diagnostics: vec!["neighbour cache source not supported on this platform (deferred)"],
+            diagnostics: vec![
+                "neighbour cache source not supported on this platform (deferred)".to_string(),
+            ],
         }
     }
 }
@@ -411,7 +413,7 @@ pub fn collect_interface_addresses() -> (Vec<(Ipv6Addr, String)>, Vec<String>) {
     {
         (
             vec![],
-            vec!["interface address table source deferred on this platform"],
+            vec!["interface address table source deferred on this platform".to_string()],
         )
     }
 }
