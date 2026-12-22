@@ -800,7 +800,12 @@ mod tests {
         ] {
             let enc = encode_value(&v);
             let t = parse_tlv(&enc).expect("tlv");
-            assert_eq!(decode_value(&t), Some(v.clone()), "value round trip {:?}", v);
+            assert_eq!(
+                decode_value(&t),
+                Some(v.clone()),
+                "value round trip {:?}",
+                v
+            );
         }
         // Counter/Gauge/TimeTicks travel as INTEGER content; they normalize back.
         for (wire_val, expected) in [
