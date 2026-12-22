@@ -348,3 +348,78 @@ export function planScheduleTick(
     .map((s) => s.id);
   return { start, queued, dropped };
 }
+
+// ---- detailed scan diff for reports (issue #171) ----
+
+export interface ScanDiffChange {
+  ip: string;
+  /** Deterministic, sorted change descriptions (e.g. "ports +443", "tls renewed"). */
+  changes: string[];
+}
+
+export interface ScanDiffDetail {
+  added: string[];
+  /** null when untrustworthy (baseline or candidate incomplete) — removals are
+   * then simply unknown, never counted as device loss. */
+  removed: string[] | null;
+  modified: ScanDiffChange[];
+  counts: { added: number; modified: number; unchanged: number };
+  /** True when either snapshot was cancelled/failed: export must flag this. */
+  incompleteData: boolean;
+}
+
+function describeHostChanges(before: import("@/types").HostInfo, after: import("@/types").HostInfo): string[] {
+  const changes: string[] = [];
+  const beforePorts = new Set(before.open_ports.map(String));
+  const afterPorts = new Set(after.open_ports.map(String));
+  for (const p of [...afterPorts].sort()) if (!beforePorts.has(p)) changes.push(`ports +${p}`);
+  for (const p of [...beforePorts].sort()) if (!afterPorts.has(p)) changes.push(`ports -${p}`);
+  const beforeServices = Object.entries(before.services).sort(([a], [b]) => a.localeCompare(b));
+  const afterServices = Object.entries(after.services).sort(([a], [b]) => a.localeCompare(b));
+  for (const [port, banner] of afterServices) {
+    const old = before.services[port];
+    if (old === undefined) changes.push(`service +${port}`);
+    else if (old !== banner) changes.push(`service ${port} changed`);
+  }
+  for (const [port] of beforeServices) if (after.services[port] === undefined) changes.push(`service -${port}`);
+  if ((before.tls == null) !== (after.tls == null)) {
+    changes.push(after.tls ? "tls acquired" : "tls lost");
+  } else if (before.tls && after.tls) {
+    if (before.tls.subject !== after.tls.subject) changes.push("tls subject changed");
+    if (before.tls.not_after !== after.tls.not_after) changes.push("tls renewed");
+  }
+  return changes;
+}
+
+/**
+ * Deterministic detailed diff of a candidate scan vs a baseline snapshot.
+ * Same inputs always produce the same output: lists are sorted, and an
+ * incomplete (cancelled/failed) baseline or candidate yields `removed: null`
+ * and `incompleteData: true` rather than fabricated removals.
+ */
+export function computeScanDiff(
+  baseline: Snapshot | null,
+  candidate: { hosts: Record<string, import("@/types").HostInfo>; status: SnapshotStatus },
+  sameHostInfo: (a: import("@/types").HostInfo, b: import("@/types").HostInfo) => boolean,
+): ScanDiffDetail {
+  const incompleteData =
+    !baseline || baseline.status !== "complete" || candidate.status !== "complete";
+  const added: string[] = [];
+  const modified: ScanDiffChange[] = [];
+  let unchanged = 0;
+  if (baseline) {
+    for (const ip of Object.keys(candidate.hosts).sort()) {
+      const before = baseline.hosts[ip];
+      if (!before) { added.push(ip); continue; }
+      if (sameHostInfo(before, candidate.hosts[ip])) unchanged++;
+      else modified.push({ ip, changes: describeHostChanges(before, candidate.hosts[ip]) });
+    }
+  } else {
+    for (const ip of Object.keys(candidate.hosts).sort()) added.push(ip);
+  }
+  const removed = !incompleteData && baseline
+    ? Object.keys(baseline.hosts).filter((ip) => !(ip in candidate.hosts)).sort()
+    : null;
+  modified.sort((a, b) => a.ip.localeCompare(b.ip));
+  return { added: [...added].sort(), removed, modified, counts: { added: added.length, modified: modified.length, unchanged }, incompleteData };
+}

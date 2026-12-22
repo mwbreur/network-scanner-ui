@@ -9,6 +9,7 @@ import { demoLoadSnapshots, demoSaveSnapshot, demoDeleteSnapshot, demoLoadRetent
 // Re-export the pure API surface so consumers only import this module.
 export {
   diffAgainstBaseline,
+  computeScanDiff,
   loadSchedules,
   saveSchedules,
   computeNextRun,
@@ -21,6 +22,8 @@ export {
   type Schedule,
   type ScheduleFrequency,
   type DiffResult,
+  type ScanDiffDetail,
+  type ScanDiffChange,
 } from "@/lib/snapshots";
 export type { Snapshot, SnapshotSummary, DeviceTimeline };
 

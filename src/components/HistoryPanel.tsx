@@ -10,13 +10,16 @@ import {
   setRetention,
   deviceTimelines,
   diffAgainstBaseline,
+  computeScanDiff,
   loadSchedules,
   saveSchedules,
   type SnapshotSummary,
   type Schedule,
   type DiffResult,
+  type ScanDiffDetail,
   type DeviceTimeline,
 } from "@/lib/snapshot-api";
+import { exportDiffReport, type DiffReport } from "@/lib/export";
 import { isTauri } from "@/lib/backend";
 import { sameHostInfo } from "@/lib/utils";
 import { cn } from "@/lib/utils";
@@ -95,6 +98,26 @@ export function HistoryPanel({ open, version, onClose }: HistoryPanelProps) {
     } catch (e) {
       console.error("compare failed", e);
       setDiff(null);
+    }
+  }, [baseId, compId]);
+  // Issue #171: deterministic diff report export with timestamp/scope/status.
+  const handleExportDiff = useCallback(async (format: "csv" | "json" | "html") => {
+    if (!baseId || !compId) return;
+    try {
+      const [base, comp] = await Promise.all([loadSnapshot(baseId), loadSnapshot(compId)]);
+      const detail: ScanDiffDetail = computeScanDiff(base, comp, sameHostInfo);
+      const report: DiffReport = {
+        meta: {
+          generatedAt: new Date().toISOString(),
+          baseline: { label: base.subnet, status: base.status },
+          candidate: { label: comp.subnet, status: comp.status },
+          incompleteData: detail.incompleteData,
+        },
+        diff: detail,
+      };
+      exportDiffReport(report, format);
+    } catch (e) {
+      console.error("diff export failed", e);
     }
   }, [baseId, compId]);
 
@@ -179,6 +202,7 @@ export function HistoryPanel({ open, version, onClose }: HistoryPanelProps) {
               onCompare={runCompare}
               onDelete={handleDelete}
               onRetention={handleRetention}
+              onExportDiff={handleExportDiff}
             />
           ) : isTauri && tab === "devices" ? (
             <DeviceTab timelines={timelines} />

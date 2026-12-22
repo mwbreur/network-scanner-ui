@@ -7,6 +7,7 @@ import { exportHosts } from "@/lib/export";
 import { ScanSettings } from "@/components/ScanSettings";
 import { HistoryPanel } from "@/components/HistoryPanel";
 import { AlertsPanel } from "@/components/AlertsPanel";
+import { ToastStack } from "@/components/ToastStack";
 import { useAlerts } from "@/hooks/useAlerts";
 import { Header } from "@/components/Header";
 import { HostList } from "@/components/HostList";
@@ -765,7 +766,18 @@ function App() {
         onRulesChange={alerts.updateRules}
         onAcknowledge={alerts.acknowledge}
         onClear={alerts.clear}
+        ruleConfig={alerts.ruleConfig}
+        deliveries={alerts.deliveries}
+        onRuleConfigChange={alerts.updateRuleConfig}
+        onTestRule={(id) => {
+          const rule = alerts.ruleConfig.rules.find((r) => r.id === id);
+          if (rule) void alerts.testRule(rule);
+        }}
+        onTestWebhook={() => void alerts.testWebhook()}
+        onRetryDelivery={(record) => void alerts.retryDelivery(record)}
       />
+
+      <ToastStack />
 
       <ProfilePanel
         open={profilesOpen}

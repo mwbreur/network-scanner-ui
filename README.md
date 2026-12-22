@@ -110,6 +110,14 @@ Scanning uses the host network stack (ARP tables, local interfaces, resolver), s
 
 The alert timeline can report new devices, devices missing for a configurable number of consecutive scans, changes to observed services, and TLS certificates approaching expiry. Alerts can be acknowledged or cleared. Configurable cooldowns reduce repeated notifications, and desktop notifications are optional subject to operating-system permission.
 
+### Alert rules, channels and diff reports (#171)
+
+- **Configurable rules**: subnet prefix, device tag, open port, service banner substring, TLS expiry window (days) and consecutive-missed-scans threshold. Each rule carries a severity (info/warning/critical), cooldown and optional quiet-hours respect; dedup keys suppress repeat firings inside the cooldown window.
+- **Channels**: desktop notifications (Tauri notifier, OS permission required), in-app toasts as fallback, and an optional generic webhook JSON POST. Every channel has an independent test action in the Monitoring Alerts panel.
+- **Delivery history**: every attempt is recorded with redacted target, attempt count and status (`delivered`/`retrying`/`failed`); failed deliveries are retryable without duplicating alert spam (one record per firing+channel).
+- **Scan comparison screen**: snapshot pairs show added/removed devices and changed ports/services/certificates. Incomplete (cancelled/failed) scans never imply device removals — the diff marks data incomplete instead.
+- **Diff reports**: export any comparison as HTML, CSV or JSON; each report documents generation timestamp, both scan scopes and incomplete-data status.
+- **Security & privacy**: local-first default — nothing is sent anywhere until a webhook URL is explicitly configured. Secret-bearing values (`token=`, `password=`, userinfo passwords) are redacted from logs, delivery history and exports. Webhook credentials are currently stored in the app's localStorage (documented limitation; an OS credential store integration is a possible follow-up).
 ### Export and configuration
 
 - Export inventory results as CSV, JSON or a self-contained HTML report.
