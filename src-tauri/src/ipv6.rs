@@ -686,7 +686,16 @@ pub async fn scan_prefix(
         .into_iter()
         .map(|addr| (addr, link_local_interface.clone()))
         .collect();
-    sweep_targets(targets, prefix, ports, timeout_ms, concurrency, on_progress, should_stop).await
+    sweep_targets(
+        targets,
+        prefix,
+        ports,
+        timeout_ms,
+        concurrency,
+        on_progress,
+        should_stop,
+    )
+    .await
 }
 
 /// Probe an explicit list of (address, interface) targets with bounded parallel
@@ -707,7 +716,12 @@ pub(crate) async fn sweep_targets(
     const POLL_MS: u64 = 50;
     let total = targets.len();
     if should_stop() {
-        return Ok(PrefixScanOutcome { found: vec![], scanned: 0, total, cancelled: true });
+        return Ok(PrefixScanOutcome {
+            found: vec![],
+            scanned: 0,
+            total,
+            cancelled: true,
+        });
     }
     // Defensive clamp: internal callers may pass unvalidated widths.
     let concurrency = clamp_concurrency(Some(concurrency));

@@ -77,7 +77,14 @@ pub struct CoverageReport {
     pub note: String,
 }
 
-const NDP_STATES: [&str; 6] = ["REACHABLE", "STALE", "DELAY", "PROBE", "FAILED", "INCOMPLETE"];
+const NDP_STATES: [&str; 6] = [
+    "REACHABLE",
+    "STALE",
+    "DELAY",
+    "PROBE",
+    "FAILED",
+    "INCOMPLETE",
+];
 
 /// Split "fe80::1%eth0" into (base, zone). Returns base unchanged when no '%'.
 fn split_zone(raw: &str) -> (&str, Option<&str>) {
@@ -102,8 +109,17 @@ pub fn parse_ip_neigh_line(line: &str) -> Option<NeighbourEntry> {
     let iface = cols.get(dev_pos + 1).map(|s| s.to_string());
     // The state keyword sits last when present (REACHABLE/STALE/FAILED/...).
     let last = cols[cols.len() - 1];
-    let state = if NDP_STATES.contains(&last) { Some(last.to_string()) } else { None };
-    Some(NeighbourEntry { addr, zone: zone.map(str::to_string), iface, state })
+    let state = if NDP_STATES.contains(&last) {
+        Some(last.to_string())
+    } else {
+        None
+    };
+    Some(NeighbourEntry {
+        addr,
+        zone: zone.map(str::to_string),
+        iface,
+        state,
+    })
 }
 
 /// Parse one macOS `ndp -an` line: "<addr>[%iface] [counters...]". A leading
@@ -120,9 +136,17 @@ pub fn parse_ndp_line(line: &str) -> Option<NeighbourEntry> {
         return None;
     };
     // ndp may print the interface separately as "%en0"; keep it when present.
-    let iface = cols.get(1).and_then(|c| c.strip_prefix('%')).map(str::to_string)
+    let iface = cols
+        .get(1)
+        .and_then(|c| c.strip_prefix('%'))
+        .map(str::to_string)
         .or_else(|| zone.map(str::to_string));
-    Some(NeighbourEntry { addr, zone: zone.map(str::to_string), iface, state: None })
+    Some(NeighbourEntry {
+        addr,
+        zone: zone.map(str::to_string),
+        iface,
+        state: None,
+    })
 }
 
 /// Parse a bare IPv6 address with optional %zone suffix. Used for user-imported
@@ -130,10 +154,14 @@ pub fn parse_ndp_line(line: &str) -> Option<NeighbourEntry> {
 pub fn parse_explicit_address(raw: &str) -> Result<(Ipv6Addr, Option<String>), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains('/') {
-        return Err(format!("'{raw}' is not an IPv6 address (prefixes belong in the prefix field)"));
+        return Err(format!(
+            "'{raw}' is not an IPv6 address (prefixes belong in the prefix field)"
+        ));
     }
     let (base, zone) = split_zone(trimmed);
-    let addr: Ipv6Addr = base.parse().map_err(|_| format!("'{raw}' is not a valid IPv6 address"))?;
+    let addr: Ipv6Addr = base
+        .parse()
+        .map_err(|_| format!("'{raw}' is not a valid IPv6 address"))?;
     if addr.is_multicast() || addr.is_loopback() || addr.is_unspecified() {
         return Err(format!("'{raw}' is not a usable unicast target"));
     }
@@ -173,7 +201,15 @@ pub fn build_candidates(
         if seen.contains_key(&key) {
             continue; // duplicate of an earlier source
         }
-        seen.insert(key, CandidateTarget { addr, zone, iface: None, source: "explicit" });
+        seen.insert(
+            key,
+            CandidateTarget {
+                addr,
+                zone,
+                iface: None,
+                source: "explicit",
+            },
+        );
         bump("explicit");
     }
     for entry in neighbours {
@@ -187,7 +223,12 @@ pub fn build_candidates(
         }
         seen.insert(
             key,
-            CandidateTarget { addr: entry.addr, zone: entry.zone.clone(), iface: entry.iface.clone(), source: "neighbour-cache" },
+            CandidateTarget {
+                addr: entry.addr,
+                zone: entry.zone.clone(),
+                iface: entry.iface.clone(),
+                source: "neighbour-cache",
+            },
         );
         bump("neighbour-cache");
     }
@@ -200,18 +241,37 @@ pub fn build_candidates(
         if seen.contains_key(&key) {
             continue;
         }
-        seen.insert(key, CandidateTarget { addr: *addr, zone: None, iface: Some(iface.clone()), source: "interface-table" });
+        seen.insert(
+            key,
+            CandidateTarget {
+                addr: *addr,
+                zone: None,
+                iface: Some(iface.clone()),
+                source: "interface-table",
+            },
+        );
         bump("interface-table");
     }
     if seen.len() > MAX_CANDIDATE_TARGETS {
-        return Err(format!("Candidate list exceeds the {MAX_CANDIDATE_TARGETS}-address ceiling"));
+        return Err(format!(
+            "Candidate list exceeds the {MAX_CANDIDATE_TARGETS}-address ceiling"
+        ));
     }
-    Ok(CandidateSet { targets: seen.into_values().collect(), source_counts: counts, off_prefix })
+    Ok(CandidateSet {
+        targets: seen.into_values().collect(),
+        source_counts: counts,
+        off_prefix,
+    })
 }
 
 /// Build the coverage report. The note text must state the limitation in terms
 /// that a capped/candidate sample is never a complete inventory (issue #172).
-pub fn coverage_report(prefix: &str, counts: &BTreeMap<String, usize>, candidates: usize, probed: usize) -> Result<CoverageReport, String> {
+pub fn coverage_report(
+    prefix: &str,
+    counts: &BTreeMap<String, usize>,
+    candidates: usize,
+    probed: usize,
+) -> Result<CoverageReport, String> {
     let (_, len) = crate::ipv6::parse_prefix(prefix)?;
     let total = 1u128.checked_shl((128 - len) as u32).unwrap_or(u128::MAX);
     Ok(CoverageReport {
@@ -253,19 +313,31 @@ pub struct NeighbourSource {
 pub fn collect_neighbour_cache() -> NeighbourSource {
     #[cfg(target_os = "linux")]
     {
-        match std::process::Command::new("ip").args(["-6", "neigh"]).output() {
+        match std::process::Command::new("ip")
+            .args(["-6", "neigh"])
+            .output()
+        {
             Ok(out) if out.status.success() => {
                 let entries = String::from_utf8_lossy(&out.stdout)
                     .lines()
                     .filter_map(parse_ip_neigh_line)
                     .collect();
-                NeighbourSource { entries, diagnostics: vec![] }
+                NeighbourSource {
+                    entries,
+                    diagnostics: vec![],
+                }
             }
             Ok(out) => NeighbourSource {
                 entries: vec![],
-                diagnostics: vec![format!("'ip -6 neigh' failed: {}", String::from_utf8_lossy(&out.stderr).trim())],
+                diagnostics: vec![format!(
+                    "'ip -6 neigh' failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )],
             },
-            Err(e) => NeighbourSource { entries: vec![], diagnostics: vec![format!("neighbour cache unavailable: {e}")] },
+            Err(e) => NeighbourSource {
+                entries: vec![],
+                diagnostics: vec![format!("neighbour cache unavailable: {e}")],
+            },
         }
     }
     #[cfg(target_os = "macos")]
@@ -276,20 +348,32 @@ pub fn collect_neighbour_cache() -> NeighbourSource {
                     .lines()
                     .filter_map(parse_ndp_line)
                     .collect();
-                NeighbourSource { entries, diagnostics: vec![] }
+                NeighbourSource {
+                    entries,
+                    diagnostics: vec![],
+                }
             }
             Ok(out) => NeighbourSource {
                 entries: vec![],
-                diagnostics: vec![format!("'ndp -an' failed: {}", String::from_utf8_lossy(&out.stderr).trim())],
+                diagnostics: vec![format!(
+                    "'ndp -an' failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )],
             },
-            Err(e) => NeighbourSource { entries: vec![], diagnostics: vec![format!("neighbour cache unavailable: {e}")] },
+            Err(e) => NeighbourSource {
+                entries: vec![],
+                diagnostics: vec![format!("neighbour cache unavailable: {e}")],
+            },
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         // Windows/other: GetNeighCache is deferred; skip gracefully so the
         // explicit + interface-table sources still work.
-        NeighbourSource { entries: vec![], diagnostics: vec!["neighbour cache source not supported on this platform (deferred)"] }
+        NeighbourSource {
+            entries: vec![],
+            diagnostics: vec!["neighbour cache source not supported on this platform (deferred)"],
+        }
     }
 }
 
@@ -300,7 +384,12 @@ pub fn collect_interface_addresses() -> (Vec<(Ipv6Addr, String)>, Vec<String>) {
     #[cfg(target_os = "linux")]
     {
         let Ok(raw) = std::fs::read_to_string("/proc/net/if_inet6") else {
-            return (vec![], vec!["interface address table unavailable (/proc/net/if_inet6 missing)".to_string()]);
+            return (
+                vec![],
+                vec![
+                    "interface address table unavailable (/proc/net/if_inet6 missing)".to_string(),
+                ],
+            );
         };
         let mut out = Vec::new();
         for line in raw.lines() {
@@ -320,7 +409,10 @@ pub fn collect_interface_addresses() -> (Vec<(Ipv6Addr, String)>, Vec<String>) {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        (vec![], vec!["interface address table source deferred on this platform"])
+        (
+            vec![],
+            vec!["interface address table source deferred on this platform"],
+        )
     }
 }
 
@@ -350,7 +442,10 @@ bad-line here
 
     #[test]
     fn parses_linux_neighbour_rows_preserving_zone_and_iface() {
-        let entries: Vec<NeighbourEntry> = IP_NEIGH_FIXTURE.lines().filter_map(parse_ip_neigh_line).collect();
+        let entries: Vec<NeighbourEntry> = IP_NEIGH_FIXTURE
+            .lines()
+            .filter_map(parse_ip_neigh_line)
+            .collect();
         // The malformed line is skipped; the four well-formed rows parse.
         assert_eq!(entries.len(), 4);
         let first = &entries[0];
@@ -359,10 +454,17 @@ bad-line here
         assert_eq!(first.state.as_deref(), Some("REACHABLE"));
         // FAILED entries are kept (a probed-and-failed address is still a
         // known host candidate) with its state preserved.
-        let failed = entries.iter().find(|e| e.addr.to_string() == "fd12:34::a1b2").unwrap();
+        let failed = entries
+            .iter()
+            .find(|e| e.addr.to_string() == "fd12:34::a1b2")
+            .unwrap();
         assert_eq!(failed.state.as_deref(), Some("FAILED"));
         // A row without a state keyword parses with state None.
-        assert!(entries.iter().any(|e| e.addr.to_string() == "2001:db8:abcd::dead:beef" && e.state.is_none()));
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.addr.to_string() == "2001:db8:abcd::dead:beef" && e.state.is_none())
+        );
     }
 
     #[test]
@@ -375,8 +477,10 @@ fe80::9c1:2fff:fe8a:1b2c %en0 1 8 0
         // Interface identity survives parsing (ndp prints it as a separate %token).
         assert_eq!(entries[0].iface.as_deref(), Some("en0"));
         // An address with its own %zone keeps that scope id.
-        let zoned: Vec<NeighbourEntry> = "fe80::9c1:2fff:fe8a:1b2c%en0 1 8 0".lines()
-            .filter_map(parse_ndp_line).collect();
+        let zoned: Vec<NeighbourEntry> = "fe80::9c1:2fff:fe8a:1b2c%en0 1 8 0"
+            .lines()
+            .filter_map(parse_ndp_line)
+            .collect();
         assert_eq!(zoned[0].zone.as_deref(), Some("en0"));
         assert_eq!(entries[1].addr.to_string(), "fd12:34::5");
     }
@@ -385,23 +489,51 @@ fe80::9c1:2fff:fe8a:1b2c %en0 1 8 0
     fn explicit_list_validation() {
         assert!(parse_explicit_address("fd00::1").is_ok());
         assert!(parse_explicit_address("fe80::1%eth0").is_ok());
-        assert!(parse_explicit_address("fd00::/64").is_err(), "prefix text rejected");
+        assert!(
+            parse_explicit_address("fd00::/64").is_err(),
+            "prefix text rejected"
+        );
         assert!(parse_explicit_address("not-an-ip").is_err());
-        assert!(parse_explicit_address("ff02::1").is_err(), "multicast rejected");
+        assert!(
+            parse_explicit_address("ff02::1").is_err(),
+            "multicast rejected"
+        );
     }
 
     #[test]
     fn candidates_dedupe_with_provenance_and_prefix_filter() {
         let neighbours = vec![
-            NeighbourEntry { addr: "fd12:34::a1b2".parse().unwrap(), zone: None, iface: Some("eth0".into()), state: None },
+            NeighbourEntry {
+                addr: "fd12:34::a1b2".parse().unwrap(),
+                zone: None,
+                iface: Some("eth0".into()),
+                state: None,
+            },
             // Off-prefix neighbour must be counted, never probed.
-            NeighbourEntry { addr: "2001:db8::1".parse().unwrap(), zone: None, iface: Some("wlan0".into()), state: None },
+            NeighbourEntry {
+                addr: "2001:db8::1".parse().unwrap(),
+                zone: None,
+                iface: Some("wlan0".into()),
+                state: None,
+            },
         ];
         let interfaces = vec![
-            ("fd12:34::a1b2".parse::<Ipv6Addr>().unwrap(), "eth0".to_string()),
-            ("fd12:34::9".parse::<Ipv6Addr>().unwrap(), "eth0".to_string()),
+            (
+                "fd12:34::a1b2".parse::<Ipv6Addr>().unwrap(),
+                "eth0".to_string(),
+            ),
+            (
+                "fd12:34::9".parse::<Ipv6Addr>().unwrap(),
+                "eth0".to_string(),
+            ),
         ];
-        let set = build_candidates("fd12:34::/64", &neighbours, &interfaces, &["fd12:34::c3".to_string()]).unwrap();
+        let set = build_candidates(
+            "fd12:34::/64",
+            &neighbours,
+            &interfaces,
+            &["fd12:34::c3".to_string()],
+        )
+        .unwrap();
         // Explicit wins provenance for its own address; the neighbour/table
         // duplicate collapses into the single neighbour-cache entry.
         assert_eq!(set.targets.len(), 3);
@@ -424,8 +556,14 @@ fe80::9c1:2fff:fe8a:1b2c %en0 1 8 0
         let report = coverage_report("fd12:34::/64", &counts, 2, 2).unwrap();
         assert_eq!(report.prefix_len, 64);
         assert_eq!(report.total_addrs, "18446744073709551616"); // 2^64
-        assert!(!report.note.to_lowercase().contains("complete"), "note must not imply completeness");
-        assert!(report.note.contains("NOT an exhaustive"), "limitation stated plainly");
+        assert!(
+            !report.note.to_lowercase().contains("complete"),
+            "note must not imply completeness"
+        );
+        assert!(
+            report.note.contains("NOT an exhaustive"),
+            "limitation stated plainly"
+        );
     }
 
     #[test]

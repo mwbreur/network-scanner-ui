@@ -505,9 +505,17 @@ mod tests {
     fn ipv6_address_list_round_trips_and_validates() {
         // Issue #172: imported explicit v6 list survives the JSON round-trip.
         let mut p = profile(vec!["192.168.1.0/30"], vec![80]);
-        p.ipv6_addresses = vec!["fd12::a1b2".into(), "fe80::1%eth0".into(), "fd12::a1b2".into()];
+        p.ipv6_addresses = vec![
+            "fd12::a1b2".into(),
+            "fe80::1%eth0".into(),
+            "fd12::a1b2".into(),
+        ];
         let ok = validate_profile(&p).unwrap();
-        assert_eq!(ok.ipv6_addresses, vec!["fd12::a1b2", "fe80::1%eth0"], "deduped and trimmed");
+        assert_eq!(
+            ok.ipv6_addresses,
+            vec!["fd12::a1b2", "fe80::1%eth0"],
+            "deduped and trimmed"
+        );
         let expected = ok.ipv6_addresses.clone(); // captured before the move into ProfileFile
         let json = serde_json::to_string(&ProfileFile::new(vec![ok])).unwrap();
         let back: ProfileFile = serde_json::from_str(&json).unwrap();
