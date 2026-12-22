@@ -37,6 +37,11 @@ pub struct ScanProfile {
     /// older profile files round-trip unchanged.
     #[serde(default)]
     pub ipv6_addresses: Vec<String>,
+    /// Issue #168: advanced scan knobs (timeouts, concurrency caps, UDP
+    /// services, ICMP echo, exclusions). Optional and defaulted so old
+    /// profile files keep loading; validated with backend-enforced bounds.
+    #[serde(default)]
+    pub advanced: Option<crate::advanced::AdvancedOptions>,
 }
 
 /// Versioned container for profile import/export.
@@ -167,6 +172,15 @@ pub fn validate_profile(profile: &ScanProfile) -> Result<ScanProfile, String> {
             "Profile '{name}': concurrency must be 1-{MAX_CONCURRENCY}"
         ));
     }
+    // Issue #168: advanced options validate against the same hard caps the
+    // scan path enforces, so a bad profile fails here instead of mid-scan.
+    if let Some(advanced) = &profile.advanced {
+        crate::advanced::validate_advanced(
+            advanced,
+            profile.timeout_ms.unwrap_or(MIN_TIMEOUT_MS),
+            profile.concurrency.unwrap_or(1),
+        )?;
+    }
 
     // Normalize: trim, dedupe ports (sorted), expand and dedupe targets.
     let mut ports: BTreeSet<u16> = BTreeSet::new();
@@ -190,6 +204,7 @@ pub fn validate_profile(profile: &ScanProfile) -> Result<ScanProfile, String> {
         timeout_ms: profile.timeout_ms,
         concurrency: profile.concurrency,
         ipv6_addresses: ipv6,
+        advanced: profile.advanced.clone(),
     })
 }
 
@@ -293,6 +308,7 @@ pub fn preset_quick_discovery(targets: Vec<String>) -> ScanProfile {
         timeout_ms: Some(300),
         concurrency: Some(32),
         ipv6_addresses: vec![],
+        advanced: None,
     }
 }
 
@@ -305,6 +321,7 @@ pub fn preset_standard_inventory(targets: Vec<String>) -> ScanProfile {
         timeout_ms: Some(1_000),
         concurrency: Some(16),
         ipv6_addresses: vec![],
+        advanced: None,
     }
 }
 
@@ -320,6 +337,7 @@ mod tests {
             timeout_ms: None,
             concurrency: None,
             ipv6_addresses: vec![],
+            advanced: None,
         }
     }
 
@@ -490,6 +508,37 @@ mod tests {
         assert_eq!(back.profiles[0].name, "Quick discovery");
     }
 
+    #[test]
+    fn advanced_settings_round_trip_and_validate_with_profiles() {
+        // Issue #168 acceptance: every new setting survives a profile
+        // export/import cycle through the versioned JSON file.
+        let mut p = profile(vec!["192.168.1.0/30"], vec![22, 80]);
+        p.advanced = Some(crate::advanced::AdvancedOptions {
+            tcp_connect_timeout_ms: Some(750),
+            banner_read_timeout_ms: Some(2_000),
+            host_concurrency: Some(16),
+            probe_concurrency: Some(4),
+            udp_services: vec![
+                crate::advanced::UdpService::Dns,
+                crate::advanced::UdpService::Ntp,
+            ],
+            icmp_echo: true,
+            exclusions: vec![
+                "192.168.1.5".to_string(),
+                "192.168.1.9-192.168.1.10".to_string(),
+            ],
+        });
+        let json = serde_json::to_string(&ProfileFile::new(vec![p.clone()])).unwrap();
+        let back: ProfileFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.profiles[0].advanced, p.advanced);
+        validate_profile(&back.profiles[0]).expect("round-tripped profile validates");
+
+        // Out-of-bounds advanced values are rejected by profile validation.
+        let mut bad = p;
+        bad.advanced.as_mut().unwrap().host_concurrency =
+            Some(crate::advanced::MAX_HOST_CONCURRENCY + 1);
+        assert!(validate_profile(&bad).is_err());
+    }
     #[test]
     fn presets_are_conservative() {
         let quick = preset_quick_discovery(vec!["192.168.1.0/24".to_string()]);

@@ -2,6 +2,7 @@
 // The Rust backend re-validates everything server-side; these checks exist
 // only to give fast, actionable feedback in the UI.
 import { isValidIpv6Address } from "./ipv6";
+import { validateAdvancedBounds } from "./scan-advanced";
 
 export const PROFILE_SCHEMA_VERSION = 1;
 export const MAX_TOTAL_TARGETS = 4096;
@@ -20,6 +21,8 @@ export interface ScanProfile {
   concurrency?: number | null;
   /** Explicit imported IPv6 host addresses (#172); optional for old files. */
   ipv6Addresses?: string[];
+  /** Issue #168: advanced knobs round-tripped through profile import/export. */
+  advanced?: import("./scan-advanced").AdvancedOptions | null;
 }
 
 export interface ProfileFile {
@@ -48,6 +51,9 @@ export function toWire(p: ScanProfile) {
     timeout_ms: p.timeoutMs ?? null,
     concurrency: p.concurrency ?? null,
     ipv6_addresses: p.ipv6Addresses ?? [],
+    // Issue #168: advanced settings ride along verbatim so export/import
+    // round-trips every new setting (the backend re-validates on load).
+    advanced: p.advanced ?? null,
   };
 }
 
@@ -71,6 +77,10 @@ function fromWire(raw: Record<string, unknown>): ScanProfile {
       : Array.isArray(raw.ipv6Addresses)
         ? raw.ipv6Addresses.map(String)
         : [],
+    advanced:
+      raw.advanced !== null && typeof raw.advanced === "object"
+        ? (raw.advanced as import("./scan-advanced").AdvancedOptions)
+        : null,
   };
 }
 
@@ -127,6 +137,12 @@ export function validateProfile(p: ScanProfile): { error: string } | { profile: 
   }
   if (p.concurrency != null && (p.concurrency < 1 || p.concurrency > MAX_CONCURRENCY)) {
     return { error: `Profile '${name}': concurrency must be 1-${MAX_CONCURRENCY}` };
+  }
+  // Issue #168: advanced knobs are bounds-checked here for fast feedback;
+  // the Rust backend re-validates them on every profile load and scan.
+  if (p.advanced) {
+    const check = validateAdvancedBounds(p.advanced);
+    if ("error" in check) return { error: `Profile '${name}': ${check.error}` };
   }
   let total = 0;
   for (const target of p.targets) {

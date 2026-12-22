@@ -69,6 +69,8 @@ export interface ScanOptions {
   timeoutMs?: number;
   /** Maximum concurrent host probes (backend enforces 1–64). */
   concurrency?: number;
+  /** Issue #168: advanced knobs; every field re-validated in Rust. */
+  advanced?: import("./scan-advanced").AdvancedOptions;
   /** Explicit IPv6 prefixes to sweep after the IPv4 scan (issue #14). */
   ipv6Prefixes?: SelectedIpv6Prefix[];
   /** Explicit imported IPv6 addresses for candidate enrichment (#172). */
@@ -234,12 +236,36 @@ export async function startScan(
         targets: options?.targets ?? null,
         timeoutMs: options?.timeoutMs ?? null,
         concurrency: options?.concurrency ?? null,
+        advanced: options?.advanced ?? null,
       });
     } finally {
       unlisten();
     }
   }
   return mockScan(onProgress, options);
+}
+
+// ---- Advanced scan preview (issue #168) ----
+import { estimateWorkload, type AdvancedOptions, type WorkloadEstimate } from "./scan-advanced";
+
+/** Backend-authoritative workload preview; the local mirror covers demo mode. */
+export async function previewAdvancedWorkload(
+  advanced: AdvancedOptions | null,
+  hostCount: number,
+ portCount: number
+): Promise<WorkloadEstimate> {
+  if (isTauri) {
+    try {
+      return await tauriInvoke<WorkloadEstimate>("preview_advanced_workload", {
+        advanced,
+        hostCount,
+        portCount,
+      });
+    } catch {
+      // Preview is best-effort; fall back to the identical local formula.
+    }
+  }
+  return estimateWorkload(hostCount, portCount, advanced ?? {});
 }
 
 // ---- IPv6 (issue #14) ----

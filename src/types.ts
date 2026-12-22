@@ -61,6 +61,11 @@ export interface ScanResult {
   totalScanned: number;
   subnet: string;
   localIp: string;
+  /** Issue #168: UDP probe results keyed by IP. open = response, closed =
+   * ICMP refusal only, filteredUnknown = silence (never proof of closure). */
+  udpResults?: Record<string, Array<{ service: string; state: "open" | "closed" | "filteredUnknown"; detail: string }>>;
+  /** Issue #168: hosts that answered an ICMP echo when the toggle was on. */
+  icmpAliveHosts?: string[];
 }
 
 export interface PortInfo {

@@ -9,6 +9,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+mod advanced;
 mod companion;
 mod discovery;
 mod dns;
@@ -183,6 +184,14 @@ pub struct ScanResult {
     /// #56) returns its partial results instead of failing, so this flag
     /// lets the UI classify them as cancelled rather than an error.
     cancelled: bool,
+    /// Issue #168: UDP probe results keyed by IP (open/closed/filteredUnknown).
+    /// Empty unless the scan opted into UDP service probes.
+    #[serde(default)]
+    pub udp_results: HashMap<String, Vec<advanced::UdpProbeResult>>,
+    /// Issue #168: hosts that answered an ICMP echo when the toggle is on.
+    /// Empty otherwise; liveness evidence only, never a "closed" claim.
+    #[serde(default)]
+    pub icmp_alive_hosts: Vec<String>,
 }
 
 /// Result of one IPv6 prefix sweep: partial results carry `cancelled` so the
@@ -512,6 +521,89 @@ pub(crate) async fn scan_host(
     }
 }
 
+/// Issue #168: TCP probing with a separate connect timeout and banner-read
+/// window, plus bounded per-host probe concurrency. The legacy single-knob
+/// `scan_host` above stays untouched for callers that only have one timeout
+/// (companion mode), so this is purely additive. Cancellation works through
+/// the outer scan loop: aborting the host task drops this JoinSet with it.
+pub(crate) async fn scan_host_advanced(
+    ip: Ipv4Addr,
+    ports: &[u16],
+    connect_timeout_ms: u64,
+    banner_read_timeout_ms: u64,
+    probe_concurrency: usize,
+) -> Option<(String, HostInfo)> {
+    let gate = Arc::new(tokio::sync::Semaphore::new(
+        probe_concurrency.clamp(1, advanced::MAX_PROBE_CONCURRENCY),
+    ));
+    let mut tasks = tokio::task::JoinSet::new();
+    for &port in ports {
+        let gate = Arc::clone(&gate);
+        tasks.spawn(async move {
+            let Ok(_permit) = gate.acquire().await else {
+                return None;
+            };
+            let addr = SocketAddr::new(IpAddr::V4(ip), port);
+            let started = Instant::now();
+            if let Ok(Ok(mut stream)) = tokio::time::timeout(
+                Duration::from_millis(connect_timeout_ms),
+                TcpStream::connect(&addr),
+            )
+            .await
+            {
+                if port == 80 || port == 8080 {
+                    let _ = stream
+                        .write_all(b"HEAD / HTTP/1.0\r\nHost: scanner\r\n\r\n")
+                        .await;
+                }
+                let mut banner_buffer = [0u8; 128];
+                let service = match tokio::time::timeout(
+                    Duration::from_millis(banner_read_timeout_ms),
+                    stream.read(&mut banner_buffer),
+                )
+                .await
+                {
+                    Ok(Ok(bytes_read)) if bytes_read > 0 => parse_banner_details(
+                        port,
+                        &String::from_utf8_lossy(&banner_buffer[..bytes_read]),
+                    ),
+                    Ok(Ok(_)) => "Connected (No structural banner returned)".to_string(),
+                    _ => "Connected (Probe response timeout)".to_string(),
+                };
+                return Some((port, started.elapsed().as_millis() as u64, service));
+            }
+            None
+        });
+    }
+
+    let mut open_ports = vec![];
+    let mut services = HashMap::new();
+    let mut min_latency_ms: Option<u64> = None;
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok(Some((port, latency, service))) = joined {
+            open_ports.push(port);
+            services.insert(port.to_string(), service);
+            min_latency_ms = Some(min_latency_ms.map_or(latency, |m| m.min(latency)));
+        }
+    }
+    open_ports.sort();
+
+    if !open_ports.is_empty() {
+        return Some((
+            ip.to_string(),
+            HostInfo {
+                open_ports,
+                services,
+                hostname: None,
+                mac: None,
+                tls: None,
+                latency_ms: min_latency_ms,
+                vendor: None,
+            },
+        ));
+    }
+    None
+}
 /// Local interface (address, prefix length) pairs for the pre-flight
 /// containment gate: every enumerated non-loopback AF_INET address whose
 /// platform reported a valid contiguous mask. Empty when enumeration yields
@@ -558,11 +650,18 @@ async fn start_scan(
     targets: Option<Vec<String>>,
     timeout_ms: Option<u64>,
     concurrency: Option<usize>,
+    // Issue #168: advanced knobs (timeouts, concurrency caps, UDP services,
+    // ICMP echo, exclusions). Optional; validated here with backend bounds.
+    advanced: Option<advanced::AdvancedOptions>,
 ) -> Result<ScanResult, String> {
     // Validate user input before touching shared state so a bad request can never
     // leave the scanner stuck in the busy state.
     let ports = validate_ports(ports)?;
     let (timeout_ms, concurrency) = validate_scan_limits(timeout_ms, concurrency)?;
+    // Issue #168: every advanced knob passes backend-enforced bounds before
+    // any state is touched; absent fields fall back to the legacy parameters.
+    let effective =
+        advanced::validate_advanced(&advanced.unwrap_or_default(), timeout_ms, concurrency)?;
 
     // Resolve the wall-clock timestamp before marking the scan active. If the system clock
     // predates the Unix epoch, return without leaving the scanner stuck in the busy state.
@@ -641,6 +740,19 @@ async fn start_scan(
             hosts
         }
     };
+    // Issue #168: exclude ranges/hosts before any probing; a fully excluded
+    // scope is an explicit error, never a silent empty scan. Rebinding here
+    // keeps every downstream use (subnet label, target set, task loop) on the
+    // filtered list.
+    let target_hosts = advanced::apply_exclusions(&target_hosts, &effective.exclusions);
+    if target_hosts.is_empty() {
+        if let Ok(mut scan_state) = state.lock() {
+            scan_state.is_scanning = false;
+            scan_state.should_stop = false;
+        }
+        return Err("Every target host is excluded — nothing left to scan".to_string());
+    }
+
     let subnet = target_hosts
         .first()
         .map(|ip| {
@@ -665,7 +777,16 @@ async fn start_scan(
                 .acquire_owned()
                 .await
                 .expect("host scan semaphore remains open");
-            let result = scan_host(target_ip, &ports, timeout_ms).await;
+            // Issue #168: separate connect/banner windows and bounded per-host
+            // probe concurrency from the validated advanced settings.
+            let result = scan_host_advanced(
+                target_ip,
+                &ports,
+                effective.connect_timeout_ms,
+                effective.banner_read_timeout_ms,
+                effective.probe_concurrency,
+            )
+            .await;
             (target_ip.to_string(), result)
         });
     }
@@ -816,6 +937,98 @@ async fn start_scan(
     // bounded pool (#43): at most MAX_TLS_ENRICHMENT handshakes run at once
     // and Stop cancels the queued ones. A failed or unavailable probe leaves
     // tls as None rather than aborting the scan.
+    // Issue #168: optional UDP service probes after the TCP pass. Only a
+    // response proves "open"; only an ICMP refusal proves "closed"; silence
+    // stays filtered/unknown and is never reported as closed. Cancelled scans
+    // skip this pass entirely (#117 parity), and bounded_enrich honours Stop.
+    let mut udp_results: HashMap<String, Vec<advanced::UdpProbeResult>> = HashMap::new();
+    if !stopped && !effective.udp_services.is_empty() {
+        let jobs: Vec<(String, advanced::UdpService)> = target_set
+            .iter()
+            .filter(|ip| **ip != local_ip)
+            .flat_map(|ip| {
+                effective
+                    .udp_services
+                    .iter()
+                    .map(move |svc| (ip.to_string(), *svc))
+            })
+            .collect();
+        let banner_window = effective.banner_read_timeout_ms;
+        let results = bounded_enrich(
+            jobs,
+            advanced::MAX_UDP_ENRICHMENT,
+            || {
+                state
+                    .lock()
+                    .map(|scan_state| scan_state.should_stop)
+                    .unwrap_or(true)
+            },
+            |(ip, svc), gate| {
+                tokio::spawn(async move {
+                    let Ok(_permit) = gate.acquire().await else {
+                        return None;
+                    };
+                    let Ok(addr) = ip.parse::<Ipv4Addr>() else {
+                        return None;
+                    };
+                    Some((ip, advanced::probe_service(addr, svc, banner_window).await))
+                })
+            },
+        )
+        .await;
+        for item in results {
+            if let Some((ip, result)) = item {
+                udp_results.entry(ip).or_default().push(result);
+            }
+        }
+    }
+
+    // Issue #168: optional ICMP echo for hosts the TCP pass found nothing on.
+    // A reply proves liveness; silence proves nothing; permission failures are
+    // surfaced as diagnostics, never as "closed". The blocking syscall runs in
+    // spawn_blocking behind the same bounded pool.
+    let mut icmp_alive_hosts: Vec<String> = Vec::new();
+    if !stopped && effective.icmp_echo {
+        let candidates: Vec<String> = target_set
+            .iter()
+            .filter(|ip| **ip != local_ip && !current_state.contains_key(&ip.to_string()))
+            .map(|ip| ip.to_string())
+            .collect();
+        let window = effective.connect_timeout_ms.max(300);
+        let results = bounded_enrich(
+            candidates,
+            advanced::MAX_UDP_ENRICHMENT,
+            || {
+                state
+                    .lock()
+                    .map(|scan_state| scan_state.should_stop)
+                    .unwrap_or(true)
+            },
+            |ip, gate| {
+                let gate = Arc::clone(&gate);
+                tokio::spawn(async move {
+                    let Ok(_permit) = gate.acquire().await else {
+                        return None;
+                    };
+                    let Some(addr) = ip.parse::<Ipv4Addr>().ok() else {
+                        return None;
+                    };
+                    let (alive, _detail) =
+                        tokio::task::spawn_blocking(move || advanced::icmp_echo(addr, window))
+                            .await
+                            .unwrap_or((false, String::new()));
+                    Some((ip, alive))
+                })
+            },
+        )
+        .await;
+        for (ip, alive) in results.into_iter().flatten() {
+            if alive {
+                icmp_alive_hosts.push(ip);
+            }
+        }
+    }
+
     let tls_items: Vec<String> = current_state
         .iter()
         .filter(|(_, info)| info.open_ports.contains(&443))
@@ -910,9 +1123,29 @@ async fn start_scan(
         // #122: a user-stopped IPv4 scan is classified cancelled, matching
         // the IPv6 path's behaviour.
         cancelled: stopped,
+        // Issue #168: UDP/ICMP evidence collected after the TCP pass (empty
+        // when not opted in or when the scan was cancelled).
+        udp_results,
+        icmp_alive_hosts,
     })
 }
 
+/// Issue #168: backend-authoritative workload preview for the Advanced panel.
+/// Validates the same bounds the scan path enforces and returns exact probe
+/// counts plus a worst-case duration estimate from the bounded concurrency.
+#[tauri::command]
+fn preview_advanced_workload(
+    advanced: Option<advanced::AdvancedOptions>,
+    host_count: usize,
+    port_count: usize,
+) -> Result<advanced::WorkloadPreview, String> {
+    let effective = advanced::validate_advanced(&advanced.unwrap_or_default(), 150, 32)?;
+    Ok(advanced::workload_preview(
+        host_count.max(1),
+        port_count,
+        &effective,
+    ))
+}
 #[tauri::command]
 async fn stop_scan(state: State<'_, ScanStateMutex>) -> Result<(), String> {
     // #123: a poisoned mutex must not make Stop unreachable.
@@ -1785,6 +2018,8 @@ pub fn run() {
             wake_on_lan,
             preflight_scan_profile,
             validate_scan_profile,
+            // Issue #168: workload preview for the Advanced settings panel.
+            preview_advanced_workload,
             save_snapshot,
             list_snapshots,
             load_snapshot,
