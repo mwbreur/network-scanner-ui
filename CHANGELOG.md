@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-22
+
+- feat(inventory) #170 — administration-grade device table alongside the host cards: dense sortable view with configurable columns (IP, hostname, alias, MAC, vendor, type, OS/fingerprint, ports, latency, first/last seen, status, subnet, discovery source), cross-field search plus AND/OR filters, saved views persisted locally and exportable, bulk selection actions (tag, type, export, rescan, acknowledge), keyboard-accessible details pane. Filter composition and migration covered by tests. (#170, PR #176)
+- feat(ipv6) #172 — large-prefix discovery no longer relies on the first 512 addresses: candidates enriched from the OS IPv6 neighbour cache and interface address tables, explicit address lists importable via profiles, per-source provenance counts and an honest coverage report that never presents a capped sample as complete. The MAX_PREFIX_ADDRS safety cap stays. (#172, PR #177)
+- feat(discovery) #169 — opt-in read-only SNMP inventory: hand-rolled BER codec (no new runtime dependency), curated system-OID catalogue plus custom read-only OIDs, timeout/retry policy, and explicit unsupported/unauthenticated/timed-out/empty states. SNMPv3 sits behind an OS credential-store hook (reports unsupported until wired; never plaintext); every enriched field shows source, timestamp and confidence. (#169, PR #178)
+- feat(monitoring) #171 — configurable alert rules (subnet/device-tag, service/port, TLS expiry window, missed-scan streaks) with severity, cooldown and dedup; desktop + generic webhook channels with a test action and redacted secrets; scan-comparison screen for added/removed/changed devices, ports and certificates; HTML/CSV/JSON diff reports stamped with scope and incomplete-data status; delivery history with visible failures. Local-first by default. (#171, PR #179)
+- feat(scan) #168 — Advanced Scan configuration: TCP connect/banner timeouts with presets, bounded host and per-host probe concurrency validated in Rust, UDP probes for common services distinguishing open/closed/filtered-unknown (silence is never reported as closed), port presets with import/export, exclusion ranges and scope confirmation; everything round-trips through profiles. (#168, PR #180)
+- fix(ui) #166 — Scan Settings dialog scrolls internally so footer buttons stay reachable on small screens. (#166, PR #174)
+- feat(scheduler) #167 — schedule time, cadence and scan profile exposed in the settings panel. (#167, PR #175)
+
 ## [0.1.6] - 2026-12-20
 
 - fix(rustls) #167 — the process-wide crypto provider is pinned to ring at startup (`CryptoProvider::install_default`); feature unification had left aws-lc-rs compiled alongside ring and rustls' auto-pick panicked, killing the app when any scanned host had port 443 open (the field crash log caught it). (#167)
