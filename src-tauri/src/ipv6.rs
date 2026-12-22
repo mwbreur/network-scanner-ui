@@ -620,6 +620,8 @@ mod tests {
             total_scanned: 0,
             subnet: "fd00::/64".into(),
             local_ip: String::new(),
+            icmp_alive_hosts: vec![],
+            udp_results: Default::default(),
             cancelled: true,
         })
         .expect("serialize");
