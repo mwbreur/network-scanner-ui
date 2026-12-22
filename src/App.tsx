@@ -10,6 +10,7 @@ import { AlertsPanel } from "@/components/AlertsPanel";
 import { useAlerts } from "@/hooks/useAlerts";
 import { Header } from "@/components/Header";
 import { HostList } from "@/components/HostList";
+import { DeviceTable } from "@/components/DeviceTable";
 import { HostDetail } from "@/components/HostDetail";
 
 // Topology view (issue #10) is lazy so large inventories never slow the main UI.
@@ -137,6 +138,11 @@ function App() {
   const [profilesOpen, setProfilesOpen] = useState(false);
   // Right-pane mode: host details or the interactive topology graph (issue #10).
   const [rightView, setRightView] = useState<'details' | 'topology'>('details');
+  // Inventory left-panel mode (issue #170): cards stay the default; the admin
+  // table is opt-in and the choice persists across sessions.
+  const [inventoryMode, setInventoryMode] = useState<'cards' | 'table'>(() => {
+    try { return localStorage.getItem('nsr-inventory-mode') === 'table' ? 'table' : 'cards'; } catch { return 'cards'; }
+  });
   // Pre-flight confirmation for a profile scan: exact scope before anything is sent.
   const [pendingProfile, setPendingProfile] = useState<{ profile: ScanProfile; summary: import("@/lib/profiles").PreflightSummary | null; error: string | null } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -399,6 +405,17 @@ function App() {
     void startScan();
   }, [startScan]);
 
+  // Bulk rescan from the device table (#170): targeted /32 scans of the
+  // selected hosts through the same guarded launch path.
+  const bulkRescan = useCallback((ips: string[]) => {
+    if (ips.length === 0 || scanStatusRef.current === 'scanning') return;
+    const options: ScanOptions = { targets: ips.map((ip) => `${ip}/32`), ipv6Prefixes: scanOptionsRef.current.ipv6Prefixes };
+    scanOptionsRef.current = options;
+    setScanOptions(options);
+    try { localStorage.setItem("nsr-scan-options", JSON.stringify(options)); } catch { /* best-effort */ }
+    void startScan();
+  }, [startScan]);
+
   // Auto-dismiss the scan-summary toast after a few seconds.
   useEffect(() => {
     if (!scanSummary) return;
@@ -541,14 +558,31 @@ function App() {
       />
       
       <div className="flex-1 flex overflow-hidden">
-              <div style={{ width: panel.width }} className="flex-shrink-0 border-r border-border flex flex-col min-w-0 min-h-0">
-                <HostList
-                  hosts={hosts}
-                  selectedHost={selectedHost}
-                  onSelectHost={handleSelectHost}
-                  scanStatus={scanStatus}
-                />
-              </div>
+          <div style={{ width: panel.width }} className="flex-shrink-0 border-r border-border flex flex-col min-w-0 min-h-0">
+            <div className="flex items-center gap-1 border-b border-border px-2 py-1" role="group" aria-label="Inventory view mode">
+              {(['cards', 'table'] as const).map((mode) => (
+                <button key={mode} aria-pressed={inventoryMode === mode}
+                  onClick={() => {
+                    setInventoryMode(mode);
+                    try { localStorage.setItem('nsr-inventory-mode', mode); } catch { /* best-effort */ }
+                  }}
+                  className={cn("rounded-md px-2 py-0.5 text-xs capitalize",
+                    inventoryMode === mode ? "bg-accent font-medium" : "text-muted-foreground hover:text-foreground")}>
+                  {mode === 'cards' ? 'Cards' : 'Table'}
+                </button>
+              ))}
+            </div>
+            {inventoryMode === 'table' ? (
+              <DeviceTable hosts={hosts} selectedHostIp={selectedHost?.ip ?? null} onSelectHost={handleSelectHost} onRescan={bulkRescan} />
+            ) : (
+            <HostList
+              hosts={hosts}
+              selectedHost={selectedHost}
+              onSelectHost={handleSelectHost}
+              scanStatus={scanStatus}
+            />
+            )}
+          </div>
         
         <div
           role="separator"
