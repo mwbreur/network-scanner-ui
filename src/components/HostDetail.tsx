@@ -11,6 +11,7 @@ import type { HostState, DiscoverySource } from "@/types";
 import { getPortServiceName, truncateBanner } from "@/lib/utils";
 import { HostTls } from "@/components/HostTls";
 import { HostFingerprint } from "@/components/HostFingerprint";
+import { SnmpPanel } from "@/components/SnmpPanel";
 import {
   resolveDeviceIdentity,
   loadDeviceRegistry,
@@ -253,6 +254,7 @@ export function HostDetail({ host, discoveredVia }: HostDetailProps) {
           <div className="space-y-6">
             <HostTls host={host} />
             <HostFingerprint host={host} />
+            <SnmpPanel host={host} />
             <DeviceIdentitySection key={resolveDeviceIdentity(host.info, host.ip).key} host={host} />
             {ports.length === 0 ? (
               <div className="text-center py-8 text-muted-foreground">

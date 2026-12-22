@@ -24,6 +24,7 @@ mod mdns;
 mod profiles;
 mod scheduler;
 mod snapshots;
+mod snmp;
 mod ssdp;
 mod tls;
 #[cfg(unix)]
@@ -1034,6 +1035,136 @@ fn delete_snapshot(app: AppHandle, id: String) -> Result<(), String> {
     std::fs::remove_file(&path).map_err(|_| format!("Snapshot '{id}' could not be deleted"))
 }
 
+// ---- SNMP inventory commands (issue #169) ----
+
+const SNMP_SETTINGS_FILE: &str = "snmp-settings.json";
+
+fn snmp_settings_path(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(SNMP_SETTINGS_FILE)
+}
+
+/// Load the local SNMP settings file; missing/corrupt falls back to disabled.
+fn load_snmp_settings(app: &AppHandle) -> snmp::SnmpSettings {
+    std::fs::read_to_string(snmp_settings_path(app))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<snmp::SnmpSettings>(&raw).ok())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn snmp_get_settings(app: AppHandle) -> snmp::SnmpSettingsView {
+    // Community is never returned - only the redacted view.
+    load_snmp_settings(&app).view()
+}
+
+/// Persist SNMP settings locally (never part of exported profiles/snapshots).
+#[tauri::command]
+fn snmp_save_settings(
+    app: AppHandle,
+    settings_json: String,
+) -> Result<snmp::SnmpSettingsView, String> {
+    let mut settings: snmp::SnmpSettings =
+        serde_json::from_str(&settings_json).map_err(|e| format!("Invalid SNMP settings: {e}"))?;
+    // Same bounds discipline as scan profiles.
+    settings.timeout_ms = settings
+        .timeout_ms
+        .clamp(snmp::SNMP_MIN_TIMEOUT_MS, snmp::SNMP_MAX_TIMEOUT_MS);
+    settings.retries = settings.retries.min(5);
+    if let Some(c) = settings.community.as_mut() {
+        c.truncate(64); // community strings are short; bound the field
+    }
+    std::fs::write(
+        snmp_settings_path(&app),
+        serde_json::to_string_pretty(&settings).unwrap_or_default(),
+    )
+    .map_err(|e| format!("Could not save SNMP settings: {e}"))?;
+    Ok(settings.view())
+}
+
+/// Opt-in read-only SNMP inventory for one host. Refuses to run until the
+/// user has enabled SNMP and configured a community (issue acceptance).
+#[tauri::command]
+async fn snmp_query(
+    app: AppHandle,
+    host: String,
+    oids: Option<Vec<String>>,
+) -> Result<Vec<snmp::FieldRow>, String> {
+    let settings = load_snmp_settings(&app);
+    if !settings.enabled {
+        return Err(
+            "SNMP queries are disabled. Enable SNMP in settings first (opt-in).".to_string(),
+        );
+    }
+    let Some(community) = settings.community.filter(|c| !c.is_empty()) else {
+        return Err("No SNMP community configured.".to_string());
+    };
+    let ip: std::net::IpAddr = host
+        .trim()
+        .parse()
+        .map_err(|_| format!("'{host}' is not an IP address"))?;
+    let cfg = snmp::QueryConfig {
+        community,
+        timeout: Duration::from_millis(
+            settings
+                .timeout_ms
+                .clamp(snmp::SNMP_MIN_TIMEOUT_MS, snmp::SNMP_MAX_TIMEOUT_MS),
+        ),
+        retries: settings.retries.min(5),
+    };
+    let socket =
+        tokio::net::UdpSocket::bind((std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0))
+            .await
+            .map_err(|e| format!("Could not bind local socket: {e}"))?;
+    socket
+        .connect((ip, snmp::SNMP_PORT))
+        .await
+        .map_err(|e| format!("Connect failed: {e}"))?;
+
+    match oids {
+        // Explicit OID list: GET each requested OID; uncatalogued ones Unsupported.
+        Some(list) if !list.is_empty() => {
+            let mut rows = Vec::new();
+            let ts = snmp::now_ms();
+            for oid in list.iter().take(32) {
+                // Custom read-only OIDs are queryable too (GET-only module);
+                // only malformed OID syntax is refused as unsupported.
+                if !snmp::is_catalogued_oid(oid) && snmp::ber_encode_oid(oid).is_empty() {
+                    rows.push(snmp::FieldRow {
+                        oid: oid.clone(),
+                        label: "Custom OID".to_string(),
+                        value: None,
+                        status: snmp::QueryStatus::Unsupported,
+                        source: "snmp-v2c",
+                        timestamp_ms: ts,
+                        confidence: "low",
+                    });
+                    continue;
+                }
+                let resp = snmp::get_with_retry(&socket, &cfg, &[oid.clone()]).await;
+                let (value, status) = snmp::classify_field(oid, resp.as_ref());
+                rows.push(snmp::FieldRow {
+                    oid: oid.clone(),
+                    label: "Requested OID".to_string(),
+                    value,
+                    status,
+                    source: "snmp-v2c",
+                    timestamp_ms: ts,
+                    confidence: if status == snmp::QueryStatus::Ok {
+                        "high"
+                    } else {
+                        "low"
+                    },
+                });
+            }
+            Ok(rows)
+        }
+        _ => Ok(snmp::inventory_query(&socket, &cfg).await),
+    }
+}
+
 /// Per-device first/last-appearance timelines across all retained snapshots.
 #[tauri::command]
 fn snapshot_device_timelines(app: AppHandle) -> Result<Vec<snapshots::DeviceTimeline>, String> {
@@ -1489,7 +1620,11 @@ pub fn run() {
             enable_scheduler,
             disable_scheduler,
             // #167 field ask: click an http/https port → hand the URL to the OS browser.
-            open_http
+            open_http,
+            // Issue #169: opt-in SNMP inventory (disabled until configured).
+            snmp_get_settings,
+            snmp_save_settings,
+            snmp_query
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
