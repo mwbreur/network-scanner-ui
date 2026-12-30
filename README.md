@@ -140,7 +140,7 @@ The desktop scanning path does not require a cloud service. Reverse lookups use 
 
 ### Requirements
 
-- Node.js 20 or newer.
+- Node.js `^20.19.0` or `>=22.12.0` (required by Vite 8).
 - Rust stable toolchain.
 - Platform prerequisites for Tauri 2 and its WebView:
   - **Linux:** WebKitGTK 4.1 and the GTK development packages required by Tauri. See the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux).
