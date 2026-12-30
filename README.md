@@ -223,7 +223,7 @@ Other practical boundaries:
 
 ## Contributing
 
-Bug reports, reproducible findings and focused pull requests are welcome. For security-sensitive reports, avoid posting details that could expose a real network or device.
+Bug reports, reproducible findings and focused pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites and development checks. For security-sensitive reports, do not post exploit details or sensitive network/device data publicly; follow [SECURITY.md](SECURITY.md) for private reporting guidance.
 
 Before submitting a change, run:
 
