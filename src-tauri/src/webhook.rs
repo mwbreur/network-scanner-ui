@@ -33,6 +33,9 @@ pub fn parse_webhook_url(raw: &str) -> Option<(bool, String, u16, String)> {
         url::Host::Ipv6(address) => address.to_string(),
     };
     let port = parsed.port_or_known_default()?;
+    if port == 0 {
+        return None;
+    }
     let mut path = parsed.path().to_string();
     if path.is_empty() {
         path.push('/');
@@ -359,6 +362,7 @@ mod tests {
     fn rejects_bad_urls() {
         assert!(parse_webhook_url("ftp://x.example/").is_none());
         assert!(parse_webhook_url("https://:443/path").is_none());
+        assert!(parse_webhook_url("http://hooks.example.com:0/").is_none());
         assert!(parse_webhook_url("https://localhost:99999/x").is_none());
         assert!(parse_webhook_url("https://host.example:notaport/").is_none());
     }
