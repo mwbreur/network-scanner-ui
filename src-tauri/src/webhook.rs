@@ -196,7 +196,6 @@ pub async fn notify_webhook(url: String, payload: String) -> Result<WebhookResul
         .map_err(|e| format!("connect failed: {}", redact_secrets(&e.to_string())))?;
 
     if https {
-        use rustls_pki_types::ServerName;
         // Owned ('static) name so the TLS connection does not borrow `host`.
         let server_name = webhook_server_name(&host)?;
         // Verified TLS against OS trust anchors (ring provider pre-installed by
