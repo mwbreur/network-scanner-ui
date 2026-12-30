@@ -641,6 +641,9 @@ fn validate_scan_profile(profile_json: String) -> Result<profiles::ScanProfile, 
     profiles::validate_profile(&profile)
 }
 
+// The eight parameters are the stable Tauri IPC command contract; grouping them
+// would require a coordinated frontend invoke-payload migration.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn start_scan(
     app: AppHandle,
@@ -976,10 +979,8 @@ async fn start_scan(
             },
         )
         .await;
-        for item in results {
-            if let Some((ip, result)) = item {
-                udp_results.entry(ip).or_default().push(result);
-            }
+        for (ip, result) in results.into_iter().flatten() {
+            udp_results.entry(ip).or_default().push(result);
         }
     }
 
@@ -1010,9 +1011,7 @@ async fn start_scan(
                     let Ok(_permit) = gate.acquire().await else {
                         return None;
                     };
-                    let Some(addr) = ip.parse::<Ipv4Addr>().ok() else {
-                        return None;
-                    };
+                    let addr = ip.parse::<Ipv4Addr>().ok()?;
                     let (alive, _detail) =
                         tokio::task::spawn_blocking(move || advanced::icmp_echo(addr, window))
                             .await
@@ -1395,7 +1394,7 @@ async fn snmp_query(
                     });
                     continue;
                 }
-                let resp = snmp::get_with_retry(&socket, &cfg, &[oid.clone()]).await;
+                let resp = snmp::get_with_retry(&socket, &cfg, std::slice::from_ref(oid)).await;
                 let (value, status) = snmp::classify_field(oid, resp.as_ref());
                 rows.push(snmp::FieldRow {
                     oid: oid.clone(),
