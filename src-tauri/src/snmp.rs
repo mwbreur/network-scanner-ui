@@ -115,9 +115,7 @@ fn decode_base128_subidentifier(bytes: &[u8], index: &mut usize) -> Option<u64> 
     loop {
         let byte = *bytes.get(*index)?;
         *index += 1;
-        value = value
-            .checked_mul(128)?
-            .checked_add((byte & 0x7f) as u64)?;
+        value = value.checked_mul(128)?.checked_add((byte & 0x7f) as u64)?;
         if byte & 0x80 == 0 {
             return Some(value);
         }
