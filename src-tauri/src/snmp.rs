@@ -151,7 +151,7 @@ impl SnValue {
         }
     }
 
-    fn as_int(self) -> Option<i64> {
+    fn into_int(self) -> Option<i64> {
         match self {
             SnValue::Integer(i) => Some(i),
             _ => None,
@@ -241,7 +241,7 @@ fn parse_tlv(buf: &[u8]) -> Option<Tlv<'_>> {
     };
     Some(Tlv {
         tag,
-        body: &buf.get(i..i + len)?,
+        body: buf.get(i..i + len)?,
     })
 }
 
@@ -364,10 +364,11 @@ pub fn encode_message(kind: PduKind, request_id: i64, oids: &[String]) -> Vec<u8
 /// A decoded response message.
 #[derive(Debug, Clone)]
 pub struct ResponseMsg {
+    #[cfg(test)]
     pub version: i64,
+    #[cfg(test)]
     pub kind: Option<PduKind>,
     pub error_status: i64,
-    pub error_index: i64,
     /// (oid string, value) pairs in wire order; undecodable bindings dropped.
     pub bindings: Vec<(String, SnValue)>,
 }
@@ -380,10 +381,13 @@ pub fn decode_message(bytes: &[u8]) -> Option<ResponseMsg> {
         return None;
     }
     let mut cur = seq.body;
-    let version = decode_value(&parse_tlv(cur)?)?.as_int()?;
+    let _version = decode_value(&parse_tlv(cur)?)?.into_int()?;
+    #[cfg(test)]
+    let version = _version;
     cur = skip_tlv(cur);
 
     let pdu = parse_tlv(cur)?;
+    #[cfg(test)]
     let kind = match pdu.tag {
         0xA0 => Some(PduKind::Get),
         0xA1 => Some(PduKind::GetNext),
@@ -392,12 +396,12 @@ pub fn decode_message(bytes: &[u8]) -> Option<ResponseMsg> {
 
     // PDU body: request-id, error-status, error-index, varbindlist.
     let mut cur = pdu.body;
-    let req = decode_value(&parse_tlv(cur)?)?.as_int()?;
+    let req = decode_value(&parse_tlv(cur)?)?.into_int()?;
     let _ = req; // echoed request id; not needed for classification
     cur = skip_tlv(cur);
-    let status = decode_value(&parse_tlv(cur)?)?.as_int()?;
+    let status = decode_value(&parse_tlv(cur)?)?.into_int()?;
     cur = skip_tlv(cur);
-    let idx = decode_value(&parse_tlv(cur)?)?.as_int()?;
+    let _idx = decode_value(&parse_tlv(cur)?)?.into_int()?;
     cur = skip_tlv(cur);
 
     let list = parse_tlv(cur)?; // varbindlist SEQUENCE
@@ -417,18 +421,17 @@ pub fn decode_message(bytes: &[u8]) -> Option<ResponseMsg> {
             break;
         };
         inner = skip_tlv(inner);
-        if let Some(val_t) = parse_tlv(inner) {
-            if let Some(val) = decode_value(&val_t) {
-                bindings.push((oid, val));
-            }
+        if let Some(val) = parse_tlv(inner).and_then(|val_t| decode_value(&val_t)) {
+            bindings.push((oid, val));
         }
         rest = skip_tlv(rest); // consume the whole varbind SEQUENCE in the list
     }
     Some(ResponseMsg {
+        #[cfg(test)]
         version,
+        #[cfg(test)]
         kind,
         error_status: status,
-        error_index: idx,
         bindings,
     })
 }
@@ -564,10 +567,12 @@ impl SnmpSettings {
 ///
 /// Deferred this wave: a keyring-backed implementation should plug in here
 /// without touching the query path.
+#[cfg(test)]
 pub fn os_credential_store() -> Option<Box<dyn CredentialStore>> {
     None
 }
 
+#[cfg(test)]
 pub trait CredentialStore {
     /// Fetch credentials for (host, user); v3 auth material only.
     fn get(&self, host: &str, user: &str) -> Option<String>;
@@ -811,7 +816,7 @@ mod tests {
         for (wire_val, expected) in [
             (SnValue::Counter(3_000), SnValue::Integer(3_000)),
             (SnValue::Gauge(1_000_000), SnValue::Integer(1_000_000)),
-            (SnValue::TimeTicks(86_400_00), SnValue::Integer(86_400_00)),
+            (SnValue::TimeTicks(8_640_000), SnValue::Integer(8_640_000)),
         ] {
             let enc = encode_value(&wire_val);
             let t = parse_tlv(&enc).expect("tlv");
@@ -960,6 +965,21 @@ mod tests {
         // The view struct has no community field at all - nothing to leak.
         let json = serde_json::to_string(&v).unwrap();
         assert!(!json.contains("secret-community"));
+    }
+
+    struct TestCredentialStore;
+
+    impl CredentialStore for TestCredentialStore {
+        fn get(&self, host: &str, user: &str) -> Option<String> {
+            (host == "router.local" && user == "snmp-user").then(|| "secret".to_string())
+        }
+    }
+
+    #[test]
+    fn credential_store_contract_is_host_and_user_scoped() {
+        let store = TestCredentialStore;
+        assert_eq!(store.get("router.local", "snmp-user").as_deref(), Some("secret"));
+        assert!(store.get("other.local", "snmp-user").is_none());
     }
 
     #[test]
