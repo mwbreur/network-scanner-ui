@@ -1291,6 +1291,19 @@ fn delete_snapshot(app: AppHandle, id: String) -> Result<(), String> {
 
 const SNMP_SETTINGS_FILE: &str = "snmp-settings.json";
 
+fn snmp_bind_addr_for(target: std::net::IpAddr) -> std::net::SocketAddr {
+    match target {
+        std::net::IpAddr::V4(_) => std::net::SocketAddr::from((
+            std::net::Ipv4Addr::UNSPECIFIED,
+            0,
+        )),
+        std::net::IpAddr::V6(_) => std::net::SocketAddr::from((
+            std::net::Ipv6Addr::UNSPECIFIED,
+            0,
+        )),
+    }
+}
+
 fn snmp_settings_path(app: &AppHandle) -> PathBuf {
     app.path()
         .app_data_dir()
@@ -1366,10 +1379,9 @@ async fn snmp_query(
         ),
         retries: settings.retries.min(5),
     };
-    let socket =
-        tokio::net::UdpSocket::bind((std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0))
-            .await
-            .map_err(|e| format!("Could not bind local socket: {e}"))?;
+    let socket = tokio::net::UdpSocket::bind(snmp_bind_addr_for(ip))
+        .await
+        .map_err(|e| format!("Could not bind local socket: {e}"))?;
     socket
         .connect((ip, snmp::SNMP_PORT))
         .await
@@ -2524,6 +2536,20 @@ async fn spawn_ok(cmd: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snmp_socket_bind_address_matches_target_family() {
+        let v4: std::net::IpAddr = "192.0.2.10".parse().unwrap();
+        let v6: std::net::IpAddr = "2001:db8::10".parse().unwrap();
+        assert_eq!(
+            snmp_bind_addr_for(v4),
+            std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 0))
+        );
+        assert_eq!(
+            snmp_bind_addr_for(v6),
+            std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0))
+        );
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
