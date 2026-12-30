@@ -30,6 +30,7 @@ tokio-rustls = "0.26"
 rustls-pki-types = "1"
 # OS trust anchors for verified webhook TLS (#171); tiny, no transitive deps.
 rustls-native-certs = "0.8"
+keyring = { version = "4.2.0", features = ["apple-native-keyring-store"] }
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }

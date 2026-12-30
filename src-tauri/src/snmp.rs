@@ -576,6 +576,10 @@ pub struct SnmpSettings {
     pub community: Option<String>,
     pub timeout_ms: u64,
     pub retries: u32,
+    /// True when the community lives in the OS credential store instead of
+    /// this file (#199). The JSON then carries only this reference.
+    #[serde(default)]
+    pub community_in_keyring: bool,
 }
 
 impl Default for SnmpSettings {
@@ -585,6 +589,7 @@ impl Default for SnmpSettings {
             community: None,
             timeout_ms: 1_000,
             retries: 2,
+            community_in_keyring: false,
         }
     }
 }
@@ -624,6 +629,80 @@ pub fn os_credential_store() -> Option<Box<dyn CredentialStore>> {
 pub trait CredentialStore {
     /// Fetch credentials for (host, user); v3 auth material only.
     fn get(&self, host: &str, user: &str) -> Option<String>;
+}
+
+// ---- OS credential store for the v2c community (#199) ----------------------
+
+pub const KEYRING_SERVICE: &str = "network-scanner-ui";
+pub const KEYRING_ACCOUNT: &str = "snmp-community";
+
+/// Injectable secret backend so unit tests never touch a real OS store.
+/// One community per app; operations are sync (Keychain/Credential Manager/
+/// Secret Service all answer synchronously at this size).
+pub trait SecretBackend {
+    fn read(&self) -> Option<String>;
+    fn write(&self, secret: &str) -> Result<(), String>;
+    fn delete(&self) -> Result<(), String>;
+}
+
+/// Real OS store: macOS Keychain, Windows Credential Manager, Linux Secret
+/// Service (D-Bus). A missing/unavailable store surfaces as Err so callers
+/// can fall back deliberately instead of crashing.
+pub struct OsSecretBackend;
+
+impl OsSecretBackend {
+    fn entry(&self) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT).map_err(|e| e.to_string())
+    }
+}
+
+impl SecretBackend for OsSecretBackend {
+    fn read(&self) -> Option<String> {
+        self.entry().ok()?.get_password().ok()
+    }
+
+    fn write(&self, secret: &str) -> Result<(), String> {
+        self.entry()?
+            .set_password(secret)
+            .map_err(|e| e.to_string())
+    }
+
+    fn delete(&self) -> Result<(), String> {
+        self.entry()?.delete_credential().map_err(|e| e.to_string())
+    }
+}
+
+/// Decide where the community lives before persisting settings (#199):
+/// OS credential store when available (the JSON keeps only the reference),
+/// otherwise the hardened 0600 plaintext file — never a silent CWD write.
+/// Clearing the community also removes any stored credential.
+pub fn place_community(backend: &dyn SecretBackend, settings: &mut SnmpSettings) {
+    match settings.community.as_ref() {
+        Some(c) if !c.is_empty() => match backend.write(c) {
+            Ok(()) => {
+                settings.community = None;
+                settings.community_in_keyring = true;
+            }
+            // Store unavailable: keep the value for the restricted file path.
+            Err(_) => settings.community_in_keyring = false,
+        },
+        _ => {
+            if settings.community_in_keyring {
+                let _ = backend.delete();
+            }
+            settings.community = None;
+            settings.community_in_keyring = false;
+        }
+    }
+}
+
+/// Resolve the community for a query: keyring when flagged, else the file.
+pub fn resolve_community(backend: &dyn SecretBackend, settings: &SnmpSettings) -> Option<String> {
+    if settings.community_in_keyring {
+        backend.read()
+    } else {
+        settings.community.clone().filter(|c| !c.is_empty())
+    }
 }
 
 // ---- Query engine ---------------------------------------------------------
