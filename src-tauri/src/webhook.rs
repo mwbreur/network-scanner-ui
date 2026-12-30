@@ -8,6 +8,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+const MAX_WEBHOOK_PAYLOAD_BYTES: usize = 256 * 1024;
+const MAX_WEBHOOK_RESPONSE_BYTES: usize = 64 * 1024;
+
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct WebhookResult {
@@ -116,11 +119,18 @@ where
         .map_err(|_| "webhook write timed out".to_string())?
         .map_err(|e| format!("webhook write failed: {}", redact_secrets(&e.to_string())))?;
 
-    let mut resp = Vec::new();
-    tokio::time::timeout(Duration::from_secs(15), stream.read_to_end(&mut resp))
+    // A timeout alone does not bound memory if the endpoint streams data
+    // continuously. Read at most one byte beyond the cap so oversize responses
+    // are detected without buffering the complete body.
+    let mut resp = Vec::with_capacity(4096);
+    let mut bounded = stream.take((MAX_WEBHOOK_RESPONSE_BYTES + 1) as u64);
+    tokio::time::timeout(Duration::from_secs(15), bounded.read_to_end(&mut resp))
         .await
         .map_err(|_| "webhook response timed out".to_string())?
         .map_err(|e| format!("webhook read failed: {}", redact_secrets(&e.to_string())))?;
+    if resp.len() > MAX_WEBHOOK_RESPONSE_BYTES {
+        return Err("webhook response exceeded the 64 KiB limit".to_string());
+    }
     let status_line = String::from_utf8_lossy(&resp)
         .lines()
         .next()
@@ -141,6 +151,9 @@ where
 /// code; ok = 2xx. Errors are redacted — never include the raw URL or payload.
 #[tauri::command]
 pub async fn notify_webhook(url: String, payload: String) -> Result<WebhookResult, String> {
+    if payload.len() > MAX_WEBHOOK_PAYLOAD_BYTES {
+        return Err("webhook payload exceeded the 256 KiB limit".to_string());
+    }
     let (https, host, port, path) =
         parse_webhook_url(&url).ok_or_else(|| "invalid webhook url".to_string())?;
     serde_json::from_str::<serde_json::Value>(&payload)
@@ -206,6 +219,39 @@ pub async fn notify_webhook(url: String, payload: String) -> Result<WebhookResul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn oversized_payload_is_rejected_before_url_validation_or_network_work() {
+        let payload = " ".repeat(MAX_WEBHOOK_PAYLOAD_BYTES + 1);
+        let error = notify_webhook("not a URL".to_string(), payload)
+            .await
+            .expect_err("oversized payload must be rejected");
+        assert_eq!(error, "webhook payload exceeded the 256 KiB limit");
+    }
+
+    #[tokio::test]
+    async fn webhook_response_read_is_bounded() {
+        let (client, mut server) = tokio::io::duplex(128 * 1024);
+        let server_task = tokio::spawn(async move {
+            let mut request = [0u8; 1024];
+            let _ = server.read(&mut request).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\\r\\nContent-Length: {}\\r\\n\\r\\n",
+                MAX_WEBHOOK_RESPONSE_BYTES + 1
+            );
+            server.write_all(response.as_bytes()).await.expect("write headers");
+            server
+                .write_all(&vec![b'x'; MAX_WEBHOOK_RESPONSE_BYTES + 1])
+                .await
+                .expect("write oversized body");
+        });
+
+        let error = post_json(client, "hooks.example.com", "/", "{}")
+            .await
+            .expect_err("oversized response must be rejected");
+        assert_eq!(error, "webhook response exceeded the 64 KiB limit");
+        server_task.await.expect("mock server task");
+    }
 
     #[test]
     fn parses_https_default_port_and_path() {
