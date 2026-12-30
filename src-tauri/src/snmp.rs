@@ -978,7 +978,10 @@ mod tests {
     #[test]
     fn credential_store_contract_is_host_and_user_scoped() {
         let store = TestCredentialStore;
-        assert_eq!(store.get("router.local", "snmp-user").as_deref(), Some("secret"));
+        assert_eq!(
+            store.get("router.local", "snmp-user").as_deref(),
+            Some("secret")
+        );
         assert!(store.get("other.local", "snmp-user").is_none());
     }
 
