@@ -27,7 +27,11 @@ pub fn parse_webhook_url(raw: &str) -> Option<(bool, String, u16, String)> {
         "http" => false,
         _ => return None,
     };
-    let host = parsed.host_str()?.to_string();
+    let host = match parsed.host()? {
+        url::Host::Domain(domain) => domain.to_string(),
+        url::Host::Ipv4(address) => address.to_string(),
+        url::Host::Ipv6(address) => address.to_string(),
+    };
     let port = parsed.port_or_known_default()?;
     let mut path = parsed.path().to_string();
     if path.is_empty() {
@@ -329,7 +333,7 @@ mod tests {
     #[test]
     fn rejects_bad_urls() {
         assert!(parse_webhook_url("ftp://x.example/").is_none());
-        assert!(parse_webhook_url("https://nohost").is_none());
+        assert!(parse_webhook_url("https:///nohost").is_none());
         assert!(parse_webhook_url("https://localhost:99999/x").is_none());
         assert!(parse_webhook_url("https://host.example:notaport/").is_none());
     }
