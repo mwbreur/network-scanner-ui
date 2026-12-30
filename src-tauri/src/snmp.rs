@@ -67,56 +67,84 @@ pub fn ber_len(len: usize) -> Vec<u8> {
     out
 }
 
-/// Base-128 OID encoding (first two arcs packed as 40*a+b).
+/// Append one ASN.1 base-128 subidentifier.
+fn encode_base128_subidentifier(value: u64, out: &mut Vec<u8>) {
+    let mut chunks = vec![(value & 0x7f) as u8];
+    let mut rest = value >> 7;
+    while rest > 0 {
+        chunks.push((rest & 0x7f) as u8);
+        rest >>= 7;
+    }
+    for (index, chunk) in chunks.iter().rev().enumerate() {
+        let continuation = index + 1 < chunks.len();
+        out.push(*chunk | if continuation { 0x80 } else { 0 });
+    }
+}
+
+/// Base-128 OID encoding. The combined first two arcs are also a base-128
+/// subidentifier (not a single byte), as required for first-arc value 2.
 pub fn ber_encode_oid(oid: &str) -> Vec<u8> {
-    let parts: Vec<u64> = oid
+    let Some(parts) = oid
         .split('.')
-        .filter_map(|p| p.trim().parse::<u64>().ok())
-        .collect();
-    if parts.len() < 2 {
+        .map(|part| part.trim().parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Vec::new();
+    };
+    if parts.len() < 2 || parts[0] > 2 || (parts[0] < 2 && parts[1] > 39) {
         return Vec::new();
     }
-    let mut out = vec![(parts[0] * 40 + parts[1]) as u8];
+    let Some(first) = parts[0]
+        .checked_mul(40)
+        .and_then(|arc| arc.checked_add(parts[1]))
+    else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    encode_base128_subidentifier(first, &mut out);
     for &sub in &parts[2..] {
-        let mut chunk = vec![sub & 0x7f];
-        let mut rest = sub >> 7;
-        while rest > 0 {
-            chunk.push(rest & 0x7f);
-            rest >>= 7;
-        }
-        chunk.reverse();
-        for c in chunk {
-            out.push(((c & 0x7f) | 0x80) as u8); // continuation bit, last byte cleared below
-        }
-        *out.last_mut().unwrap() &= 0x7f;
+        encode_base128_subidentifier(sub, &mut out);
     }
     out
 }
 
+/// Decode one base-128 OID subidentifier with checked arithmetic.
+fn decode_base128_subidentifier(bytes: &[u8], index: &mut usize) -> Option<u64> {
+    let mut value = 0u64;
+    loop {
+        let byte = *bytes.get(*index)?;
+        *index += 1;
+        value = value.checked_mul(128)?.checked_add((byte & 0x7f) as u64)?;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+    }
+}
+
 /// Base-128 OID decoding back to dotted string.
 pub fn ber_decode_oid(bytes: &[u8]) -> Option<String> {
-    if bytes.len() < 2 {
+    if bytes.is_empty() {
         return None;
     }
-    let first = bytes[0];
-    let mut parts = vec![(first / 40) as u64, (first % 40) as u64];
-    let mut i = 1;
-    while i < bytes.len() {
-        let mut sub: u64 = 0;
-        loop {
-            let b = *bytes.get(i)?;
-            i += 1;
-            sub = (sub << 7) | (b & 0x7f) as u64;
-            if b & 0x80 == 0 {
-                break;
-            }
-        }
-        parts.push(sub);
+    let mut index = 0usize;
+    let first = decode_base128_subidentifier(bytes, &mut index)?;
+    let first_arc = if first < 40 {
+        0
+    } else if first < 80 {
+        1
+    } else {
+        2
+    };
+    let second_arc = first - first_arc * 40;
+    let mut parts = vec![first_arc, second_arc];
+    while index < bytes.len() {
+        parts.push(decode_base128_subidentifier(bytes, &mut index)?);
     }
     Some(
         parts
             .iter()
-            .map(|p| p.to_string())
+            .map(|part| part.to_string())
             .collect::<Vec<_>>()
             .join("."),
     )
@@ -151,7 +179,7 @@ impl SnValue {
         }
     }
 
-    fn as_int(self) -> Option<i64> {
+    fn into_int(self) -> Option<i64> {
         match self {
             SnValue::Integer(i) => Some(i),
             _ => None,
@@ -226,22 +254,27 @@ fn parse_tlv(buf: &[u8]) -> Option<Tlv<'_>> {
         len_byte as usize
     } else {
         let n = (len_byte & 0x7f) as usize;
-        if n == 0 || buf.len() < i + n {
+        if n == 0 || n > std::mem::size_of::<usize>() {
+            return None;
+        }
+        let length_end = i.checked_add(n)?;
+        if length_end > buf.len() {
             return None;
         }
         let mut l = 0usize;
-        for j in 0..n {
-            l = (l << 8) | buf[i + j] as usize;
+        for byte in &buf[i..length_end] {
+            l = l.checked_mul(256)?.checked_add(*byte as usize)?;
         }
-        i += n;
-        if buf.len() < i + l {
-            return None;
-        }
+        i = length_end;
         l
     };
+    let body_end = i.checked_add(len)?;
+    if body_end > buf.len() {
+        return None;
+    }
     Some(Tlv {
         tag,
-        body: &buf.get(i..i + len)?,
+        body: buf.get(i..body_end)?,
     })
 }
 
@@ -364,10 +397,11 @@ pub fn encode_message(kind: PduKind, request_id: i64, oids: &[String]) -> Vec<u8
 /// A decoded response message.
 #[derive(Debug, Clone)]
 pub struct ResponseMsg {
+    #[cfg(test)]
     pub version: i64,
-    pub kind: Option<PduKind>,
+    #[cfg(test)]
+    pub pdu_tag: u8,
     pub error_status: i64,
-    pub error_index: i64,
     /// (oid string, value) pairs in wire order; undecodable bindings dropped.
     pub bindings: Vec<(String, SnValue)>,
 }
@@ -380,24 +414,29 @@ pub fn decode_message(bytes: &[u8]) -> Option<ResponseMsg> {
         return None;
     }
     let mut cur = seq.body;
-    let version = decode_value(&parse_tlv(cur)?)?.as_int()?;
+    let version = decode_value(&parse_tlv(cur)?)?.into_int()?;
+    if version != VERSION_V2C {
+        return None;
+    }
+    #[cfg(test)]
+    let decoded_version = version;
     cur = skip_tlv(cur);
 
     let pdu = parse_tlv(cur)?;
-    let kind = match pdu.tag {
-        0xA0 => Some(PduKind::Get),
-        0xA1 => Some(PduKind::GetNext),
-        _ => None,
-    };
+    if pdu.tag != 0xA2 {
+        return None;
+    }
+    #[cfg(test)]
+    let pdu_tag = pdu.tag;
 
     // PDU body: request-id, error-status, error-index, varbindlist.
     let mut cur = pdu.body;
-    let req = decode_value(&parse_tlv(cur)?)?.as_int()?;
+    let req = decode_value(&parse_tlv(cur)?)?.into_int()?;
     let _ = req; // echoed request id; not needed for classification
     cur = skip_tlv(cur);
-    let status = decode_value(&parse_tlv(cur)?)?.as_int()?;
+    let status = decode_value(&parse_tlv(cur)?)?.into_int()?;
     cur = skip_tlv(cur);
-    let idx = decode_value(&parse_tlv(cur)?)?.as_int()?;
+    let _idx = decode_value(&parse_tlv(cur)?)?.into_int()?;
     cur = skip_tlv(cur);
 
     let list = parse_tlv(cur)?; // varbindlist SEQUENCE
@@ -417,18 +456,17 @@ pub fn decode_message(bytes: &[u8]) -> Option<ResponseMsg> {
             break;
         };
         inner = skip_tlv(inner);
-        if let Some(val_t) = parse_tlv(inner) {
-            if let Some(val) = decode_value(&val_t) {
-                bindings.push((oid, val));
-            }
+        if let Some(val) = parse_tlv(inner).and_then(|val_t| decode_value(&val_t)) {
+            bindings.push((oid, val));
         }
         rest = skip_tlv(rest); // consume the whole varbind SEQUENCE in the list
     }
     Some(ResponseMsg {
-        version,
-        kind,
+        #[cfg(test)]
+        version: decoded_version,
+        #[cfg(test)]
+        pdu_tag,
         error_status: status,
-        error_index: idx,
         bindings,
     })
 }
@@ -564,10 +602,12 @@ impl SnmpSettings {
 ///
 /// Deferred this wave: a keyring-backed implementation should plug in here
 /// without touching the query path.
+#[cfg(test)]
 pub fn os_credential_store() -> Option<Box<dyn CredentialStore>> {
     None
 }
 
+#[cfg(test)]
 pub trait CredentialStore {
     /// Fetch credentials for (host, user); v3 auth material only.
     fn get(&self, host: &str, user: &str) -> Option<String>;
@@ -744,14 +784,29 @@ mod tests {
     #[test]
     fn oid_round_trip() {
         for oid in [
+            "1.3",
             "1.3.6.1.2.1.1.1.0",
             "1.3.6.1.2.1.2.2.1.5.1",
             "1.2.840.10036.1",
             "1.3.6.1.4.1.890.635.1.2.7.2.2.2.3",
+            "2.175.1",
+            "2.840.113549.1.1.1",
         ] {
             let enc = ber_encode_oid(oid);
             assert_eq!(ber_decode_oid(&enc).as_deref(), Some(oid));
         }
+    }
+
+    #[test]
+    fn oid_rejects_invalid_arcs_and_overflowing_subidentifiers() {
+        assert!(ber_encode_oid("3.1").is_empty());
+        assert!(ber_encode_oid("1.40").is_empty());
+        assert!(ber_encode_oid("1..3").is_empty());
+
+        let mut overflowing = vec![0x2b];
+        overflowing.extend(std::iter::repeat_n(0xff, 9));
+        overflowing.push(0x7f);
+        assert!(ber_decode_oid(&overflowing).is_none());
     }
 
     #[test]
@@ -779,6 +834,24 @@ mod tests {
             let enc = ber_int(v);
             assert_eq!(i64_from_signed_bytes(&enc), Some(v), "int round trip {v}");
         }
+    }
+
+    #[test]
+    fn ber_tlv_rejects_overflowing_or_oversized_lengths() {
+        // BER length-of-length cannot exceed the platform usize width.
+        let too_wide = std::mem::size_of::<usize>() + 1;
+        let mut oversized = vec![TAG_OCTET, 0x80 | too_wide as u8];
+        oversized.extend(std::iter::repeat_n(0, too_wide));
+        assert!(parse_tlv(&oversized).is_none());
+
+        // Even a usize-sized length can overflow when added to the header size.
+        let mut overflowing_end = vec![TAG_OCTET, 0x80 | std::mem::size_of::<usize>() as u8];
+        overflowing_end.extend(std::iter::repeat_n(0xff, std::mem::size_of::<usize>()));
+        assert!(parse_tlv(&overflowing_end).is_none());
+
+        // Truncated length bytes and a truncated payload remain rejected.
+        assert!(parse_tlv(&[TAG_OCTET, 0x82, 0x01]).is_none());
+        assert!(parse_tlv(&[TAG_OCTET, 0x02, 0x01]).is_none());
     }
 
     #[test]
@@ -811,7 +884,7 @@ mod tests {
         for (wire_val, expected) in [
             (SnValue::Counter(3_000), SnValue::Integer(3_000)),
             (SnValue::Gauge(1_000_000), SnValue::Integer(1_000_000)),
-            (SnValue::TimeTicks(86_400_00), SnValue::Integer(86_400_00)),
+            (SnValue::TimeTicks(8_640_000), SnValue::Integer(8_640_000)),
         ] {
             let enc = encode_value(&wire_val);
             let t = parse_tlv(&enc).expect("tlv");
@@ -819,9 +892,12 @@ mod tests {
         }
     }
 
-    /// Fixture bytes of a classic v2c GET response carrying one varbind:
-    /// OID 1.3.6.1.2.1.1.1.0 -> "Linux nsr-test 5.15".
+    /// Fixture bytes of a v2c response carrying one sysDescr varbind.
     fn sysdescr_fixture() -> Vec<u8> {
+        sysdescr_fixture_with(VERSION_V2C, 0xA2)
+    }
+
+    fn sysdescr_fixture_with(version: i64, pdu_tag: u8) -> Vec<u8> {
         let text = b"Linux nsr-test 5.15";
         let value = {
             let mut v = vec![TAG_OCTET];
@@ -851,12 +927,12 @@ mod tests {
             b
         };
         let pdu = {
-            let mut p = vec![0xA0];
+            let mut p = vec![pdu_tag];
             p.extend(ber_len(pdu_body.len()));
             p.extend(pdu_body);
             p
         };
-        let body = [encode_value(&SnValue::Integer(VERSION_V2C)), pdu].concat();
+        let body = [encode_value(&SnValue::Integer(version)), pdu].concat();
         let mut msg = vec![0x30];
         msg.extend(ber_len(body.len()));
         msg.extend(body);
@@ -867,7 +943,7 @@ mod tests {
     fn fixture_sysdescr_parses() {
         let resp = decode_message(&sysdescr_fixture()).expect("decode");
         assert_eq!(resp.version, VERSION_V2C);
-        assert_eq!(resp.kind, Some(PduKind::Get));
+        assert_eq!(resp.pdu_tag, 0xA2);
         assert_eq!(resp.error_status, 0);
         assert_eq!(resp.bindings.len(), 1);
         let (oid, val) = &resp.bindings[0];
@@ -896,7 +972,7 @@ mod tests {
         let ei = encode_value(&SnValue::Integer(0));
         let mut pdu_body = [ri, es, ei].concat();
         pdu_body.extend(vec![0x30, 0]); // empty varbind list
-        let mut pdu = vec![0xA0];
+        let mut pdu = vec![0xA2];
         pdu.extend(ber_len(pdu_body.len()));
         pdu.extend(pdu_body);
         let body = [encode_value(&SnValue::Integer(VERSION_V2C)), pdu].concat();
@@ -911,17 +987,16 @@ mod tests {
     }
 
     #[test]
-    fn encode_message_round_trips_through_decoder() {
+    fn encode_message_uses_request_pdu_and_is_not_a_response() {
         let raw = encode_message(
             PduKind::Get,
             42,
             &[OID_SYS_NAME.to_string(), OID_IF_NUMBER.to_string()],
         );
-        let resp = decode_message(&raw);
-        let resp = resp.expect("decode own message");
-        assert_eq!(resp.kind, Some(PduKind::Get));
-        assert_eq!(resp.bindings.len(), 2);
-        assert_eq!(resp.bindings[0].0, OID_SYS_NAME);
+        let outer = parse_tlv(&raw).expect("outer sequence");
+        let pdu = parse_tlv(skip_tlv(outer.body)).expect("GET PDU");
+        assert_eq!(pdu.tag, 0xA0);
+        assert!(decode_message(&raw).is_none());
         // Community wrapper stays decodable at the envelope level.
         let wrapped = wrap_community(&raw, "public");
         assert!(wrapped.len() > raw.len());
@@ -930,8 +1005,17 @@ mod tests {
     #[test]
     fn getnext_pdu_kind_encoded() {
         let raw = encode_message(PduKind::GetNext, 1, &[OID_IF_NUMBER.to_string()]);
-        let resp = decode_message(&raw).expect("decode");
-        assert_eq!(resp.kind, Some(PduKind::GetNext));
+        let outer = parse_tlv(&raw).expect("outer sequence");
+        let pdu = parse_tlv(skip_tlv(outer.body)).expect("GETNEXT PDU");
+        assert_eq!(pdu.tag, 0xA1);
+        assert!(decode_message(&raw).is_none());
+    }
+
+    #[test]
+    fn response_decoder_rejects_wrong_version_and_non_response_pdu() {
+        assert!(decode_message(&sysdescr_fixture_with(0, 0xA2)).is_none());
+        assert!(decode_message(&sysdescr_fixture_with(VERSION_V2C, 0xA0)).is_none());
+        assert!(decode_message(&sysdescr_fixture_with(VERSION_V2C, 0xA1)).is_none());
     }
 
     #[test]
@@ -960,6 +1044,24 @@ mod tests {
         // The view struct has no community field at all - nothing to leak.
         let json = serde_json::to_string(&v).unwrap();
         assert!(!json.contains("secret-community"));
+    }
+
+    struct TestCredentialStore;
+
+    impl CredentialStore for TestCredentialStore {
+        fn get(&self, host: &str, user: &str) -> Option<String> {
+            (host == "router.local" && user == "snmp-user").then(|| "secret".to_string())
+        }
+    }
+
+    #[test]
+    fn credential_store_contract_is_host_and_user_scoped() {
+        let store = TestCredentialStore;
+        assert_eq!(
+            store.get("router.local", "snmp-user").as_deref(),
+            Some("secret")
+        );
+        assert!(store.get("other.local", "snmp-user").is_none());
     }
 
     #[test]

@@ -2199,8 +2199,10 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-notification",
  "tauri-plugin-opener",
+ "tempfile",
  "tokio",
  "tokio-rustls",
+ "url",
  "windows-sys 0.61.2",
 ]
 

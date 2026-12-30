@@ -373,265 +373,6 @@ pub(crate) fn sample_range(addr: Ipv6Addr, len: u8) -> (String, String) {
     (first.to_string(), last.to_string())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_and_normalizes_prefixes() {
-        let (net, len) = parse_prefix("fd00:abcd::1/64").unwrap();
-        assert_eq!(len, 64);
-        assert_eq!(net.to_string(), "fd00:abcd::");
-        let (net, _) = parse_prefix("2001:db8::/32").unwrap();
-        assert_eq!(net.to_string(), "2001:db8::");
-        assert!(parse_prefix("not-an-ip/64").is_err());
-        assert!(parse_prefix("fd00::").is_err());
-        assert!(parse_prefix("fd00::/0").is_err());
-        assert!(parse_prefix("fd00::/129").is_err());
-        assert!(
-            parse_prefix("192.168.1.0/24").is_err(),
-            "v4 prefix text must be rejected here"
-        );
-    }
-
-    #[test]
-    fn classifies_scopes() {
-        assert_eq!(classify_prefix("fe80::1".parse().unwrap()), "link-local");
-        assert_eq!(classify_prefix("fd12::1".parse().unwrap()), "ula");
-        assert_eq!(
-            classify_prefix("2001:4860:4860::8888".parse().unwrap()),
-            "global"
-        );
-        assert_eq!(classify_prefix("ff02::1".parse().unwrap()), "multicast");
-    }
-
-    #[test]
-    fn enumeration_is_capped() {
-        // /64 would be 2^64 addresses; we must get exactly the cap, not more.
-        let addrs = enumerate_prefix("fd00::".parse().unwrap(), 64);
-        assert_eq!(addrs.len(), MAX_PREFIX_ADDRS);
-        assert_eq!(addrs[0].to_string(), "fd00::");
-        // Host bits are normalized away: enumeration still starts at fd00::.
-        let from_host = enumerate_prefix("fd00::1".parse().unwrap(), 64);
-        assert_eq!(from_host[0].to_string(), "fd00::");
-        // /128 yields a single host.
-        let one = enumerate_prefix("2001:db8::1".parse().unwrap(), 128);
-        assert_eq!(one, vec!["2001:db8::1".parse::<Ipv6Addr>().unwrap()]);
-        // The cap walks host bits 0..511, so the last address is fd00::1ff.
-        let last = addrs[MAX_PREFIX_ADDRS - 1];
-        assert_eq!(last.to_string(), "fd00::1ff");
-    }
-
-    #[test]
-    fn mask_helpers_handle_boundaries_and_out_of_range_lengths() {
-        // Issue #82 boundary behaviour; pure math, runs on any host OS.
-        let addr = "ffff::".parse().unwrap();
-        let u = u128::from(addr);
-        // /128 boundary keeps every bit.
-        assert_eq!(mask_addr(u, 128), u);
-        // /1 keeps only the most significant bit (ffff:: sets it).
-        assert_eq!(mask_addr(u, 1), 1u128 << 127);
-        // Lengths above 128 clamp to /128 instead of panicking the subtraction
-        // in debug builds or wrapping to garbage masks in release.
-        assert_eq!(mask_addr(u, 129), u);
-        assert_eq!(mask_addr(u, 255), u);
-        // Enumeration clamps identically: /129 yields just the address itself.
-        assert_eq!(enumerate_prefix(addr, 129), vec![addr]);
-        assert_eq!(
-            sample_range(addr, 200),
-            (addr.to_string(), addr.to_string())
-        );
-        // In-range sanity: /126 enumerates exactly four hosts.
-        assert_eq!(enumerate_prefix("fd00::".parse().unwrap(), 126).len(), 4);
-    }
-
-    #[test]
-    fn reverse_dns_names_follow_rfc3596() {
-        // 2001:0db8:0000:0000:0000:0000:0000:0001 reversed nibble-by-nibble:
-        // "1" then twenty-three zeros (six empty segments + the 0001 tail),
-        // then the leading segment's nibbles walking backwards: 8.b.d.0.1.0.0.2.
-        let addr: Ipv6Addr = "2001:db8::1".parse().unwrap();
-        assert_eq!(
-            reverse_dns_name(addr),
-            format!("1.{}8.b.d.0.1.0.0.2.ip6.arpa", "0.".repeat(23))
-        );
-        // All-zeros address: 32 zero nibbles.
-        assert_eq!(
-            reverse_dns_name(Ipv6Addr::UNSPECIFIED),
-            format!("{}{}", "0.".repeat(32), "ip6.arpa")
-        );
-    }
-
-    #[test]
-    fn link_local_keeps_scope_on_format() {
-        let ll: Ipv6Addr = "fe80::1".parse().unwrap();
-        assert_eq!(format_with_scope(ll, Some("eth0")), "fe80::1%eth0");
-        assert_eq!(format_with_scope(ll, None), "fe80::1");
-        let global: Ipv6Addr = "2001:db8::1".parse().unwrap();
-        assert_eq!(
-            format_with_scope(global, Some("eth0")),
-            "2001:db8::1",
-            "scope only applies to link-local"
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_proc_interface_rows_use_hex_prefix_and_real_interface() {
-        let row = "fe800000000000000000000000000001 02 40 20 80 eth0";
-        let cols: Vec<&str> = row.split_whitespace().collect();
-        let addr = from_str_hex32(cols[0]).unwrap();
-        let len = u8::from_str_radix(cols[2], 16).unwrap();
-        assert_eq!(len, 64);
-        assert_eq!(
-            Ipv6Addr::from(mask_addr(u128::from(addr), len)).to_string(),
-            "fe80::"
-        );
-        assert_eq!(cols[5], "eth0");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn link_local_socket_carries_linux_interface_index() {
-        // Skip when sysfs is not mounted (minimal containers/chroots): the
-        // scope id is resolved through /sys/class/net, which may be absent.
-        if !std::path::Path::new("/sys/class/net/lo").exists() {
-            return;
-        }
-        let addr: Ipv6Addr = "fe80::1".parse().unwrap();
-        let socket = probe_addr(addr, 443, Some("lo")).unwrap();
-        assert_eq!(
-            match socket {
-                SocketAddr::V6(v6) => v6.scope_id(),
-                _ => panic!("expected IPv6 socket"),
-            },
-            1
-        );
-    }
-
-    #[test]
-    fn probe_addr_is_family_v6() {
-        let a = probe_addr("2001:db8::1".parse().unwrap(), 443, None).unwrap();
-        assert!(a.is_ipv6());
-        assert_eq!(a.port(), 443);
-        assert_eq!(
-            match a {
-                SocketAddr::V6(v6) => v6.scope_id(),
-                _ => panic!("expected IPv6 socket"),
-            },
-            0
-        );
-    }
-
-    // Windows runtime checks for issue #39 (compile-only CI is insufficient;
-    // these execute on the Windows CI runner).
-    #[cfg(windows)]
-    #[test]
-    fn windows_unknown_adapter_name_resolves_to_none() {
-        // An unknown name must not fabricate a scope id.
-        assert!(interface_index("NoSuchAdapter-000000").is_none());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_link_local_probe_fails_cleanly_for_unknown_scope() {
-        let addr: Ipv6Addr = "fe80::1".parse().unwrap();
-        assert!(probe_addr(addr, 443, Some("NoSuchAdapter-000000")).is_err());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn wide_matches_compares_case_insensitively_and_handles_null() {
-        // wide_matches takes *mut u16 (Windows API shape): pass mutable pointers.
-        let mut wide: Vec<u16> = "Ethernet 3".encode_utf16().chain([0u16]).collect();
-        assert!(wide_matches(wide.as_mut_ptr(), "ethernet 3"));
-        assert!(wide_matches(wide.as_mut_ptr(), "Ethernet 3"));
-        assert!(!wide_matches(wide.as_mut_ptr(), "Wi-Fi"));
-        assert!(!wide_matches(std::ptr::null_mut(), "ethernet 3"));
-    }
-
-    #[test]
-    fn clamp_concurrency_bounds_and_default() {
-        assert_eq!(clamp_concurrency(None), crate::MAX_CONCURRENT_HOSTS);
-        assert_eq!(clamp_concurrency(Some(0)), 1, "zero clamps up to 1");
-        assert_eq!(
-            clamp_concurrency(Some(200)),
-            crate::profiles::MAX_CONCURRENCY,
-            "hard ceiling"
-        );
-        assert_eq!(clamp_concurrency(Some(16)), 16);
-    }
-
-    #[tokio::test]
-    async fn scan_prefix_cancelled_before_start_returns_no_hosts() {
-        // Stop already set: refuse immediately and flag cancelled instead of
-        // probing the whole address space. fd7e::/64 stays link-local scope so
-        // no interface binding is required.
-        let outcome = crate::ipv6::scan_prefix(
-            "fd7e:1234:5678::/64",
-            &[22u16],
-            500,
-            None,
-            8,
-            &(|_scanned, _total, _prefix| {}),
-            &(|| true),
-        )
-        .await
-        .expect("pre-cancelled sweep returns Ok");
-        assert!(outcome.cancelled);
-        assert!(outcome.found.is_empty());
-        assert_eq!(outcome.scanned, 0);
-    }
-
-    #[tokio::test]
-    async fn scan_prefix_stop_midflight_flags_cancelled_with_partial_results() {
-        // fd7e::/64 has no reachable hosts on the test box, so probes all fail
-        // fast; the stop predicate flips true on its second poll so the abort
-        // engages while tasks are still queued — the outcome must be classified
-        // cancelled even when zero hosts responded.
-        let outcome = crate::ipv6::scan_prefix(
-            "fd7e:1234:5678::/64",
-            &[22u16],
-            100,
-            None,
-            2,
-            &(|_scanned, _total, _prefix| {}),
-            &({
-                use std::sync::atomic::{AtomicUsize, Ordering};
-                static CALLS: AtomicUsize = AtomicUsize::new(0);
-                move || CALLS.fetch_add(1, Ordering::Relaxed) >= 1
-            }),
-        )
-        .await
-        .expect("midflight stop returns partial result, not Err");
-        assert!(
-            outcome.cancelled,
-            "interrupted sweep must be classified cancelled"
-        );
-        assert!(outcome.total > 0, "enumeration produced candidates");
-        assert!(outcome.scanned <= outcome.total);
-    }
-
-    #[test]
-    fn cancelled_result_serializes_with_flag() {
-        let json = serde_json::to_string(&crate::ScanResult {
-            hosts: Default::default(),
-            scan_time: 12,
-            total_scanned: 0,
-            subnet: "fd00::/64".into(),
-            local_ip: String::new(),
-            icmp_alive_hosts: vec![],
-            udp_results: Default::default(),
-            cancelled: true,
-        })
-        .expect("serialize");
-        assert!(
-            json.contains("\"cancelled\":true"),
-            "flag must serialize: {json}"
-        );
-    }
-}
-
 /// Scan one IPv6 prefix: enumerate up to the cap, TCP-probe every port with a
 /// short timeout, and attach reverse-DNS hostnames (ip6.arpa PTR names).
 /// Returns discovered hosts keyed by address string. IPv4 scanning is
@@ -923,4 +664,263 @@ fn clamp_concurrency(value: Option<usize>) -> usize {
     value
         .map(|v| v.clamp(1, crate::profiles::MAX_CONCURRENCY))
         .unwrap_or(crate::MAX_CONCURRENT_HOSTS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_normalizes_prefixes() {
+        let (net, len) = parse_prefix("fd00:abcd::1/64").unwrap();
+        assert_eq!(len, 64);
+        assert_eq!(net.to_string(), "fd00:abcd::");
+        let (net, _) = parse_prefix("2001:db8::/32").unwrap();
+        assert_eq!(net.to_string(), "2001:db8::");
+        assert!(parse_prefix("not-an-ip/64").is_err());
+        assert!(parse_prefix("fd00::").is_err());
+        assert!(parse_prefix("fd00::/0").is_err());
+        assert!(parse_prefix("fd00::/129").is_err());
+        assert!(
+            parse_prefix("192.168.1.0/24").is_err(),
+            "v4 prefix text must be rejected here"
+        );
+    }
+
+    #[test]
+    fn classifies_scopes() {
+        assert_eq!(classify_prefix("fe80::1".parse().unwrap()), "link-local");
+        assert_eq!(classify_prefix("fd12::1".parse().unwrap()), "ula");
+        assert_eq!(
+            classify_prefix("2001:4860:4860::8888".parse().unwrap()),
+            "global"
+        );
+        assert_eq!(classify_prefix("ff02::1".parse().unwrap()), "multicast");
+    }
+
+    #[test]
+    fn enumeration_is_capped() {
+        // /64 would be 2^64 addresses; we must get exactly the cap, not more.
+        let addrs = enumerate_prefix("fd00::".parse().unwrap(), 64);
+        assert_eq!(addrs.len(), MAX_PREFIX_ADDRS);
+        assert_eq!(addrs[0].to_string(), "fd00::");
+        // Host bits are normalized away: enumeration still starts at fd00::.
+        let from_host = enumerate_prefix("fd00::1".parse().unwrap(), 64);
+        assert_eq!(from_host[0].to_string(), "fd00::");
+        // /128 yields a single host.
+        let one = enumerate_prefix("2001:db8::1".parse().unwrap(), 128);
+        assert_eq!(one, vec!["2001:db8::1".parse::<Ipv6Addr>().unwrap()]);
+        // The cap walks host bits 0..511, so the last address is fd00::1ff.
+        let last = addrs[MAX_PREFIX_ADDRS - 1];
+        assert_eq!(last.to_string(), "fd00::1ff");
+    }
+
+    #[test]
+    fn mask_helpers_handle_boundaries_and_out_of_range_lengths() {
+        // Issue #82 boundary behaviour; pure math, runs on any host OS.
+        let addr = "ffff::".parse().unwrap();
+        let u = u128::from(addr);
+        // /128 boundary keeps every bit.
+        assert_eq!(mask_addr(u, 128), u);
+        // /1 keeps only the most significant bit (ffff:: sets it).
+        assert_eq!(mask_addr(u, 1), 1u128 << 127);
+        // Lengths above 128 clamp to /128 instead of panicking the subtraction
+        // in debug builds or wrapping to garbage masks in release.
+        assert_eq!(mask_addr(u, 129), u);
+        assert_eq!(mask_addr(u, 255), u);
+        // Enumeration clamps identically: /129 yields just the address itself.
+        assert_eq!(enumerate_prefix(addr, 129), vec![addr]);
+        assert_eq!(
+            sample_range(addr, 200),
+            (addr.to_string(), addr.to_string())
+        );
+        // In-range sanity: /126 enumerates exactly four hosts.
+        assert_eq!(enumerate_prefix("fd00::".parse().unwrap(), 126).len(), 4);
+    }
+
+    #[test]
+    fn reverse_dns_names_follow_rfc3596() {
+        // 2001:0db8:0000:0000:0000:0000:0000:0001 reversed nibble-by-nibble:
+        // "1" then twenty-three zeros (six empty segments + the 0001 tail),
+        // then the leading segment's nibbles walking backwards: 8.b.d.0.1.0.0.2.
+        let addr: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        assert_eq!(
+            reverse_dns_name(addr),
+            format!("1.{}8.b.d.0.1.0.0.2.ip6.arpa", "0.".repeat(23))
+        );
+        // All-zeros address: 32 zero nibbles.
+        assert_eq!(
+            reverse_dns_name(Ipv6Addr::UNSPECIFIED),
+            format!("{}{}", "0.".repeat(32), "ip6.arpa")
+        );
+    }
+
+    #[test]
+    fn link_local_keeps_scope_on_format() {
+        let ll: Ipv6Addr = "fe80::1".parse().unwrap();
+        assert_eq!(format_with_scope(ll, Some("eth0")), "fe80::1%eth0");
+        assert_eq!(format_with_scope(ll, None), "fe80::1");
+        let global: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        assert_eq!(
+            format_with_scope(global, Some("eth0")),
+            "2001:db8::1",
+            "scope only applies to link-local"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_proc_interface_rows_use_hex_prefix_and_real_interface() {
+        let row = "fe800000000000000000000000000001 02 40 20 80 eth0";
+        let cols: Vec<&str> = row.split_whitespace().collect();
+        let addr = from_str_hex32(cols[0]).unwrap();
+        let len = u8::from_str_radix(cols[2], 16).unwrap();
+        assert_eq!(len, 64);
+        assert_eq!(
+            Ipv6Addr::from(mask_addr(u128::from(addr), len)).to_string(),
+            "fe80::"
+        );
+        assert_eq!(cols[5], "eth0");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn link_local_socket_carries_linux_interface_index() {
+        // Skip when sysfs is not mounted (minimal containers/chroots): the
+        // scope id is resolved through /sys/class/net, which may be absent.
+        if !std::path::Path::new("/sys/class/net/lo").exists() {
+            return;
+        }
+        let addr: Ipv6Addr = "fe80::1".parse().unwrap();
+        let socket = probe_addr(addr, 443, Some("lo")).unwrap();
+        assert_eq!(
+            match socket {
+                SocketAddr::V6(v6) => v6.scope_id(),
+                _ => panic!("expected IPv6 socket"),
+            },
+            1
+        );
+    }
+
+    #[test]
+    fn probe_addr_is_family_v6() {
+        let a = probe_addr("2001:db8::1".parse().unwrap(), 443, None).unwrap();
+        assert!(a.is_ipv6());
+        assert_eq!(a.port(), 443);
+        assert_eq!(
+            match a {
+                SocketAddr::V6(v6) => v6.scope_id(),
+                _ => panic!("expected IPv6 socket"),
+            },
+            0
+        );
+    }
+
+    // Windows runtime checks for issue #39 (compile-only CI is insufficient;
+    // these execute on the Windows CI runner).
+    #[cfg(windows)]
+    #[test]
+    fn windows_unknown_adapter_name_resolves_to_none() {
+        // An unknown name must not fabricate a scope id.
+        assert!(interface_index("NoSuchAdapter-000000").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_link_local_probe_fails_cleanly_for_unknown_scope() {
+        let addr: Ipv6Addr = "fe80::1".parse().unwrap();
+        assert!(probe_addr(addr, 443, Some("NoSuchAdapter-000000")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wide_matches_compares_case_insensitively_and_handles_null() {
+        // wide_matches takes *mut u16 (Windows API shape): pass mutable pointers.
+        let mut wide: Vec<u16> = "Ethernet 3".encode_utf16().chain([0u16]).collect();
+        assert!(wide_matches(wide.as_mut_ptr(), "ethernet 3"));
+        assert!(wide_matches(wide.as_mut_ptr(), "Ethernet 3"));
+        assert!(!wide_matches(wide.as_mut_ptr(), "Wi-Fi"));
+        assert!(!wide_matches(std::ptr::null_mut(), "ethernet 3"));
+    }
+
+    #[test]
+    fn clamp_concurrency_bounds_and_default() {
+        assert_eq!(clamp_concurrency(None), crate::MAX_CONCURRENT_HOSTS);
+        assert_eq!(clamp_concurrency(Some(0)), 1, "zero clamps up to 1");
+        assert_eq!(
+            clamp_concurrency(Some(200)),
+            crate::profiles::MAX_CONCURRENCY,
+            "hard ceiling"
+        );
+        assert_eq!(clamp_concurrency(Some(16)), 16);
+    }
+
+    #[tokio::test]
+    async fn scan_prefix_cancelled_before_start_returns_no_hosts() {
+        // Stop already set: refuse immediately and flag cancelled instead of
+        // probing the whole address space. fd7e::/64 stays link-local scope so
+        // no interface binding is required.
+        let outcome = crate::ipv6::scan_prefix(
+            "fd7e:1234:5678::/64",
+            &[22u16],
+            500,
+            None,
+            8,
+            &(|_scanned, _total, _prefix| {}),
+            &(|| true),
+        )
+        .await
+        .expect("pre-cancelled sweep returns Ok");
+        assert!(outcome.cancelled);
+        assert!(outcome.found.is_empty());
+        assert_eq!(outcome.scanned, 0);
+    }
+
+    #[tokio::test]
+    async fn scan_prefix_stop_midflight_flags_cancelled_with_partial_results() {
+        // fd7e::/64 has no reachable hosts on the test box, so probes all fail
+        // fast; the stop predicate flips true on its second poll so the abort
+        // engages while tasks are still queued — the outcome must be classified
+        // cancelled even when zero hosts responded.
+        let outcome = crate::ipv6::scan_prefix(
+            "fd7e:1234:5678::/64",
+            &[22u16],
+            100,
+            None,
+            2,
+            &(|_scanned, _total, _prefix| {}),
+            &({
+                use std::sync::atomic::{AtomicUsize, Ordering};
+                static CALLS: AtomicUsize = AtomicUsize::new(0);
+                move || CALLS.fetch_add(1, Ordering::Relaxed) >= 1
+            }),
+        )
+        .await
+        .expect("midflight stop returns partial result, not Err");
+        assert!(
+            outcome.cancelled,
+            "interrupted sweep must be classified cancelled"
+        );
+        assert!(outcome.total > 0, "enumeration produced candidates");
+        assert!(outcome.scanned <= outcome.total);
+    }
+
+    #[test]
+    fn cancelled_result_serializes_with_flag() {
+        let json = serde_json::to_string(&crate::ScanResult {
+            hosts: Default::default(),
+            scan_time: 12,
+            total_scanned: 0,
+            subnet: "fd00::/64".into(),
+            local_ip: String::new(),
+            icmp_alive_hosts: vec![],
+            udp_results: Default::default(),
+            cancelled: true,
+        })
+        .expect("serialize");
+        assert!(
+            json.contains("\"cancelled\":true"),
+            "flag must serialize: {json}"
+        );
+    }
 }

@@ -318,12 +318,14 @@ pub fn validate_advanced(
 }
 
 /// Named timeout presets (issue #168). Values are within the validated bounds.
+#[cfg(test)]
 pub const TIMEOUT_PRESETS: [(&str, u64, u64); 3] = [
     ("Fast LAN", 100, 250),
     ("Balanced", 750, 2_000),
     ("Slow WAN", 3_000, 5_000),
 ];
 
+#[cfg(test)]
 pub fn timeout_preset(name: &str) -> Option<(u64, u64)> {
     TIMEOUT_PRESETS
         .iter()
@@ -333,6 +335,7 @@ pub fn timeout_preset(name: &str) -> Option<(u64, u64)> {
 
 /// Named port presets. "custom" is the free-text list the user edits directly,
 /// so it has no fixed membership.
+#[cfg(test)]
 pub const PORT_PRESETS: [(&str, &[u16]); 5] = [
     ("common", &[22, 80, 443, 445, 3389, 8080]),
     ("web", &[80, 443, 8080, 8443]),
@@ -341,6 +344,7 @@ pub const PORT_PRESETS: [(&str, &[u16]); 5] = [
     ("infrastructure", &[53, 123, 161, 443, 514, 9100]),
 ];
 
+#[cfg(test)]
 pub fn port_preset(name: &str) -> Option<Vec<u16>> {
     PORT_PRESETS
         .iter()
@@ -490,7 +494,7 @@ fn icmp_send_unix(ip: Ipv4Addr, timeout_ms: u64) -> IcmpRun {
             return IcmpRun::Unavailable("no ICMP permission".to_string());
         }
         let packet = build_icmp_echo(0x1234, 1);
-        let mut sa = SockaddrIn {
+        let sa = SockaddrIn {
             family: AF_INET as u16,
             port: 0,
             addr: u32::from(ip).to_be(),
@@ -540,9 +544,9 @@ pub fn icmp_echo(_ip: Ipv4Addr, _timeout_ms: u64) -> (bool, String) {
 }
 
 /// Apply exclusion ranges to a target list (pure; hosts inside any range drop).
-pub fn apply_exclusions(hosts: &Vec<Ipv4Addr>, exclusions: &[ExclusionRange]) -> Vec<Ipv4Addr> {
+pub fn apply_exclusions(hosts: &[Ipv4Addr], exclusions: &[ExclusionRange]) -> Vec<Ipv4Addr> {
     if exclusions.is_empty() {
-        return hosts.clone();
+        return hosts.to_vec();
     }
     hosts
         .iter()
@@ -560,11 +564,15 @@ mod tests {
         let base = AdvancedOptions::default();
         assert!(validate_advanced(&base, 150, 32).is_ok());
 
-        let mut low = AdvancedOptions::default();
-        low.tcp_connect_timeout_ms = Some(49);
+        let low = AdvancedOptions {
+            tcp_connect_timeout_ms: Some(49),
+            ..Default::default()
+        };
         assert!(validate_advanced(&low, 150, 32).is_err());
-        let mut high = AdvancedOptions::default();
-        high.banner_read_timeout_ms = Some(10_001);
+        let high = AdvancedOptions {
+            banner_read_timeout_ms: Some(10_001),
+            ..Default::default()
+        };
         assert!(validate_advanced(&high, 150, 32).is_err());
 
         // Absent fields fall back to the legacy scan parameters.
@@ -576,17 +584,27 @@ mod tests {
 
     #[test]
     fn concurrency_is_bounded_by_hard_caps() {
-        let mut hosts = AdvancedOptions::default();
-        hosts.host_concurrency = Some(MAX_HOST_CONCURRENCY + 1);
+        let hosts = AdvancedOptions {
+            host_concurrency: Some(MAX_HOST_CONCURRENCY + 1),
+            ..Default::default()
+        };
         assert!(validate_advanced(&hosts, 150, 32).is_err());
-        hosts.host_concurrency = Some(0);
-        assert!(validate_advanced(&hosts, 150, 32).is_err());
+        let hosts_zero = AdvancedOptions {
+            host_concurrency: Some(0),
+            ..Default::default()
+        };
+        assert!(validate_advanced(&hosts_zero, 150, 32).is_err());
 
-        let mut probes = AdvancedOptions::default();
-        probes.probe_concurrency = Some(MAX_PROBE_CONCURRENCY + 1);
+        let probes = AdvancedOptions {
+            probe_concurrency: Some(MAX_PROBE_CONCURRENCY + 1),
+            ..Default::default()
+        };
         assert!(validate_advanced(&probes, 150, 32).is_err());
-        probes.probe_concurrency = Some(0);
-        assert!(validate_advanced(&probes, 150, 32).is_err());
+        let probes_zero = AdvancedOptions {
+            probe_concurrency: Some(0),
+            ..Default::default()
+        };
+        assert!(validate_advanced(&probes_zero, 150, 32).is_err());
 
         let capped = validate_advanced(&AdvancedOptions::default(), 150, 999).unwrap();
         assert_eq!(
@@ -625,7 +643,7 @@ mod tests {
         );
         for (_, ports) in PORT_PRESETS {
             assert!(!ports.is_empty());
-            assert!(ports.iter().all(|p| *p != 0 && *p <= 65535));
+            assert!(ports.iter().all(|p| *p != 0));
         }
     }
 

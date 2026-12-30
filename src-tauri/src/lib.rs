@@ -78,17 +78,55 @@ fn legacy_state_file() -> PathBuf {
     Path::new(STATE_FILE).to_path_buf()
 }
 
-/// Write `contents` to `path` atomically (#159): fill a temp sidecar, sync
-/// it, then rename over the target. A crash mid-write can only damage the
-/// temp file — the saved history is whole-or-absent, never truncated. Rename
-/// replaces an existing target on all supported platforms.
+/// Create and sync a state temp file without following a pre-existing path.
+fn write_state_temp_exclusive(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    if let Err(error) = file.write_all(contents).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Write contents to path atomically (#159): create and sync a unique temp
+/// sidecar exclusively, then rename over the target. A crash mid-write can
+/// only damage the temp file — the saved history is whole-or-absent, never
+/// truncated. Pre-existing temp files/symlinks are never followed or removed.
 fn write_text_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
-    let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    file.write_all(contents).map_err(|e| e.to_string())?;
-    file.sync_all().map_err(|e| e.to_string())?;
-    drop(file);
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    let stem = path
+        .file_stem()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "state".to_string());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let mut last_error = None;
+    for attempt in 0..3u8 {
+        let tmp = path.with_file_name(format!(
+            ".{stem}.{}.{}-{attempt}.tmp",
+            std::process::id(),
+            nanos
+        ));
+        if let Err(error) = write_state_temp_exclusive(&tmp, contents) {
+            last_error = Some(error);
+            continue;
+        }
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                let _ = std::fs::remove_file(&tmp);
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "state persistence failed".to_string()))
 }
 
 /// Read a saved host map from `primary`, falling back to `legacy` (migrating
@@ -641,6 +679,9 @@ fn validate_scan_profile(profile_json: String) -> Result<profiles::ScanProfile, 
     profiles::validate_profile(&profile)
 }
 
+// The eight parameters are the stable Tauri IPC command contract; grouping them
+// would require a coordinated frontend invoke-payload migration.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn start_scan(
     app: AppHandle,
@@ -976,10 +1017,8 @@ async fn start_scan(
             },
         )
         .await;
-        for item in results {
-            if let Some((ip, result)) = item {
-                udp_results.entry(ip).or_default().push(result);
-            }
+        for (ip, result) in results.into_iter().flatten() {
+            udp_results.entry(ip).or_default().push(result);
         }
     }
 
@@ -1010,9 +1049,7 @@ async fn start_scan(
                     let Ok(_permit) = gate.acquire().await else {
                         return None;
                     };
-                    let Some(addr) = ip.parse::<Ipv4Addr>().ok() else {
-                        return None;
-                    };
+                    let addr = ip.parse::<Ipv4Addr>().ok()?;
                     let (alive, _detail) =
                         tokio::task::spawn_blocking(move || advanced::icmp_echo(addr, window))
                             .await
@@ -1395,7 +1432,7 @@ async fn snmp_query(
                     });
                     continue;
                 }
-                let resp = snmp::get_with_retry(&socket, &cfg, &[oid.clone()]).await;
+                let resp = snmp::get_with_retry(&socket, &cfg, std::slice::from_ref(oid)).await;
                 let (value, status) = snmp::classify_field(oid, resp.as_ref());
                 rows.push(snmp::FieldRow {
                     oid: oid.clone(),
@@ -2683,6 +2720,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn state_temp_writer_does_not_follow_or_remove_existing_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sentinel = dir.path().join("sentinel");
+        let temp = dir.path().join("state.tmp");
+        std::fs::write(&sentinel, b"preserve").unwrap();
+        symlink(&sentinel, &temp).unwrap();
+
+        assert!(write_state_temp_exclusive(&temp, b"replacement").is_err());
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"preserve");
+        assert!(
+            std::fs::symlink_metadata(&temp)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
     #[test]
     fn write_text_atomic_replaces_target_and_leaves_no_temp() {
         // Issue #159: whole-or-absent persistence. The saved JSON is either
@@ -2700,7 +2758,12 @@ mod tests {
         // Second write replaces cleanly; temp must be renamed away.
         write_text_atomic(&path, b"{}").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
-        assert!(!dir.join("network_state.tmp").exists());
+        let leftover_temps: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftover_temps.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

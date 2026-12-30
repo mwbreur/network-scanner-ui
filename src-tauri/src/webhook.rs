@@ -8,6 +8,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+const MAX_WEBHOOK_PAYLOAD_BYTES: usize = 256 * 1024;
+const MAX_WEBHOOK_RESPONSE_BYTES: usize = 64 * 1024;
+
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct WebhookResult {
@@ -17,34 +20,61 @@ pub struct WebhookResult {
 
 /// Parse `scheme://host[:port]/path` into (https, host, port, path). Pure.
 /// Returns None for anything unparseable — callers map that to a redacted error.
-pub fn parse_webhook_url(url: &str) -> Option<(bool, String, u16, String)> {
-    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        return None;
-    };
-    let (hostport, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
-    };
-    if hostport.is_empty()
-        || (!hostport.contains('.') && !hostport.eq_ignore_ascii_case("localhost"))
-    {
+pub fn parse_webhook_url(raw: &str) -> Option<(bool, String, u16, String)> {
+    let parsed = url::Url::parse(raw).ok()?;
+    // URL userinfo was never a supported authentication mechanism; reject it
+    // rather than silently ignoring credentials or leaking them in Host.
+    if !parsed.username().is_empty() || parsed.password().is_some() {
         return None;
     }
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) => {
-            let port: u16 = p.parse().ok()?;
-            if port == 0 || h.is_empty() {
-                return None;
-            }
-            (h.to_string(), port)
-        }
-        None => (hostport.to_string(), if https { 443 } else { 80 }),
+    let https = match parsed.scheme() {
+        "https" => true,
+        "http" => false,
+        _ => return None,
     };
-    Some((https, host, port, path.to_string()))
+    let host = match parsed.host()? {
+        url::Host::Domain(domain) => domain.to_string(),
+        url::Host::Ipv4(address) => address.to_string(),
+        url::Host::Ipv6(address) => address.to_string(),
+    };
+    let port = parsed.port_or_known_default()?;
+    if port == 0 {
+        return None;
+    }
+    let mut path = parsed.path().to_string();
+    if path.is_empty() {
+        path.push('/');
+    }
+    if let Some(query) = parsed.query() {
+        path.push('?');
+        path.push_str(query);
+    }
+    Some((https, host, port, path))
+}
+
+/// Build a verified-TLS server name for either DNS names or IP literals.
+fn webhook_server_name(host: &str) -> Result<rustls_pki_types::ServerName<'static>, String> {
+    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+        Ok(rustls_pki_types::ServerName::from(address))
+    } else {
+        rustls_pki_types::ServerName::try_from(host.to_string())
+            .map_err(|_| "invalid webhook hostname for TLS".to_string())
+    }
+}
+
+/// Format the HTTP Host header, retaining non-default ports and IPv6 brackets.
+fn webhook_host_header(host: &str, port: u16, https: bool) -> String {
+    let authority = if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let default_port = if https { 443 } else { 80 };
+    if port == default_port {
+        authority
+    } else {
+        format!("{authority}:{port}")
+    }
 }
 
 /// Redact secret-bearing values: `token=…`, `secret=…`, `key=…`, `password=…`,
@@ -69,8 +99,9 @@ pub fn redact_secrets(text: &str) -> String {
                     }
                     break;
                 }
-                out.push(bytes[i] as char);
-                i += 1;
+                let ch = text[i..].chars().next().expect("valid UTF-8 boundary");
+                out.push(ch);
+                i += ch.len_utf8();
             }
             continue;
         }
@@ -92,8 +123,9 @@ pub fn redact_secrets(text: &str) -> String {
             }
             continue;
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        let ch = text[i..].chars().next().expect("valid UTF-8 boundary");
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
 }
@@ -119,11 +151,18 @@ where
         .map_err(|_| "webhook write timed out".to_string())?
         .map_err(|e| format!("webhook write failed: {}", redact_secrets(&e.to_string())))?;
 
-    let mut resp = Vec::new();
-    tokio::time::timeout(Duration::from_secs(15), stream.read_to_end(&mut resp))
+    // A timeout alone does not bound memory if the endpoint streams data
+    // continuously. Read at most one byte beyond the cap so oversize responses
+    // are detected without buffering the complete body.
+    let mut resp = Vec::with_capacity(4096);
+    let mut bounded = stream.take((MAX_WEBHOOK_RESPONSE_BYTES + 1) as u64);
+    tokio::time::timeout(Duration::from_secs(15), bounded.read_to_end(&mut resp))
         .await
         .map_err(|_| "webhook response timed out".to_string())?
         .map_err(|e| format!("webhook read failed: {}", redact_secrets(&e.to_string())))?;
+    if resp.len() > MAX_WEBHOOK_RESPONSE_BYTES {
+        return Err("webhook response exceeded the 64 KiB limit".to_string());
+    }
     let status_line = String::from_utf8_lossy(&resp)
         .lines()
         .next()
@@ -144,8 +183,12 @@ where
 /// code; ok = 2xx. Errors are redacted — never include the raw URL or payload.
 #[tauri::command]
 pub async fn notify_webhook(url: String, payload: String) -> Result<WebhookResult, String> {
+    if payload.len() > MAX_WEBHOOK_PAYLOAD_BYTES {
+        return Err("webhook payload exceeded the 256 KiB limit".to_string());
+    }
     let (https, host, port, path) =
         parse_webhook_url(&url).ok_or_else(|| "invalid webhook url".to_string())?;
+    let host_header = webhook_host_header(&host, port, https);
     serde_json::from_str::<serde_json::Value>(&payload)
         .map_err(|_| "webhook payload must be valid JSON".to_string())?;
 
@@ -161,10 +204,8 @@ pub async fn notify_webhook(url: String, payload: String) -> Result<WebhookResul
         .map_err(|e| format!("connect failed: {}", redact_secrets(&e.to_string())))?;
 
     if https {
-        use rustls_pki_types::ServerName;
         // Owned ('static) name so the TLS connection does not borrow `host`.
-        let server_name = ServerName::try_from(host.clone())
-            .map_err(|_| "invalid webhook hostname for TLS".to_string())?;
+        let server_name = webhook_server_name(&host)?;
         // Verified TLS against OS trust anchors (ring provider pre-installed by
         // run()); no client auth. Never an accept-any verifier — a webhook that
         // carries credentials must not be MITM-able.
@@ -201,14 +242,50 @@ pub async fn notify_webhook(url: String, payload: String) -> Result<WebhookResul
         .await
         .map_err(|_| "TLS handshake timed out".to_string())?
         .map_err(|e| format!("TLS handshake failed: {}", redact_secrets(&e.to_string())))?;
-        return post_json(tls, &host, &path, &payload).await;
+        return post_json(tls, &host_header, &path, &payload).await;
     }
-    post_json(stream, &host, &path, &payload).await
+    post_json(stream, &host_header, &path, &payload).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn oversized_payload_is_rejected_before_url_validation_or_network_work() {
+        let payload = " ".repeat(MAX_WEBHOOK_PAYLOAD_BYTES + 1);
+        let error = notify_webhook("not a URL".to_string(), payload)
+            .await
+            .expect_err("oversized payload must be rejected");
+        assert_eq!(error, "webhook payload exceeded the 256 KiB limit");
+    }
+
+    #[tokio::test]
+    async fn webhook_response_read_is_bounded() {
+        let (client, mut server) = tokio::io::duplex(128 * 1024);
+        let server_task = tokio::spawn(async move {
+            let mut request = [0u8; 1024];
+            let _ = server.read(&mut request).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                MAX_WEBHOOK_RESPONSE_BYTES + 1
+            );
+            server
+                .write_all(response.as_bytes())
+                .await
+                .expect("write headers");
+            server
+                .write_all(&vec![b'x'; MAX_WEBHOOK_RESPONSE_BYTES + 1])
+                .await
+                .expect("write oversized body");
+        });
+
+        let error = post_json(client, "hooks.example.com", "/", "{}")
+            .await
+            .expect_err("oversized response must be rejected");
+        assert_eq!(error, "webhook response exceeded the 64 KiB limit");
+        server_task.await.expect("mock server task");
+    }
 
     #[test]
     fn parses_https_default_port_and_path() {
@@ -231,9 +308,67 @@ mod tests {
     }
 
     #[test]
+    fn accepts_internal_and_ipv6_webhook_hosts() {
+        assert_eq!(
+            parse_webhook_url("http://grafana:3000/hook"),
+            Some((false, "grafana".to_string(), 3000, "/hook".to_string()))
+        );
+        assert_eq!(
+            parse_webhook_url("http://[::1]:8080/hook"),
+            Some((false, "::1".to_string(), 8080, "/hook".to_string()))
+        );
+        assert_eq!(
+            parse_webhook_url("https://[2001:db8::1]/hook"),
+            Some((true, "2001:db8::1".to_string(), 443, "/hook".to_string()))
+        );
+    }
+
+    #[test]
+    fn query_only_urls_and_fragments_are_normalized() {
+        assert_eq!(
+            parse_webhook_url("https://hooks.example.com?token=secret#ignored"),
+            Some((
+                true,
+                "hooks.example.com".to_string(),
+                443,
+                "/?token=secret".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_webhook_url("https://hooks.example.com/path?token=x#fragment")
+                .unwrap()
+                .3,
+            "/path?token=x"
+        );
+    }
+
+    #[test]
+    fn tls_server_names_support_dns_and_ip_literals() {
+        assert!(webhook_server_name("hooks.example.com").is_ok());
+        assert!(webhook_server_name("127.0.0.1").is_ok());
+        assert!(webhook_server_name("::1").is_ok());
+        assert!(webhook_server_name("2001:db8::1").is_ok());
+    }
+
+    #[test]
+    fn host_header_keeps_non_default_ports_and_ipv6_brackets() {
+        assert_eq!(
+            webhook_host_header("hooks.example.com", 8443, true),
+            "hooks.example.com:8443"
+        );
+        assert_eq!(webhook_host_header("::1", 8080, false), "[::1]:8080");
+        assert_eq!(
+            webhook_host_header("hooks.example.com", 443, true),
+            "hooks.example.com"
+        );
+    }
+
+    #[test]
     fn rejects_bad_urls() {
         assert!(parse_webhook_url("ftp://x.example/").is_none());
-        assert!(parse_webhook_url("https://nohost").is_none());
+        assert!(parse_webhook_url("https://:443/path").is_none());
+        assert!(parse_webhook_url("http://hooks.example.com:0/").is_none());
+        assert!(parse_webhook_url("https://user:secret@hooks.example.com/hook").is_none());
         assert!(parse_webhook_url("https://localhost:99999/x").is_none());
         assert!(parse_webhook_url("https://host.example:notaport/").is_none());
     }
@@ -249,6 +384,15 @@ mod tests {
         let out = redact_secrets("https://user:s3cret@hooks.example.com/x");
         assert!(!out.contains("s3cret"));
         assert!(out.contains("***"));
+    }
+
+    #[test]
+    fn redaction_preserves_non_ascii_utf8() {
+        let query = redact_secrets("Webhook failed for café 🔒?token=abc123");
+        assert_eq!(query, "Webhook failed for café 🔒?token=***");
+
+        let userinfo = redact_secrets("https://münich:päss@hooks.example.com/café");
+        assert_eq!(userinfo, "https://münich:***@hooks.example.com/café");
     }
 
     #[test]
