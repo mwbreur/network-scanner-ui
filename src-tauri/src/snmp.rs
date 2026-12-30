@@ -348,6 +348,9 @@ fn u64_from_bytes(body: &[u8]) -> Option<u64> {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub enum PduKind {
     Get,
+    // Only constructed by tests today (GETNEXT isn't scanned yet), but kept
+    // because the tag-encoding test pins the 0xA1 wire format.
+    #[allow(dead_code)]
     GetNext,
 }
 
