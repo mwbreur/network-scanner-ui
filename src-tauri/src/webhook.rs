@@ -18,13 +18,10 @@ pub struct WebhookResult {
 /// Parse `scheme://host[:port]/path` into (https, host, port, path). Pure.
 /// Returns None for anything unparseable — callers map that to a redacted error.
 pub fn parse_webhook_url(url: &str) -> Option<(bool, String, u16, String)> {
-    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        return None;
-    };
+    let (https, rest) = url
+        .strip_prefix("https://")
+        .map(|r| (true, r))
+        .or_else(|| url.strip_prefix("http://").map(|r| (false, r)))?;
     let (hostport, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
