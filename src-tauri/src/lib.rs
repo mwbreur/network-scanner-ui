@@ -1403,10 +1403,9 @@ async fn snmp_query(
         ),
         retries: settings.retries.min(5),
     };
-    let socket =
-        tokio::net::UdpSocket::bind((std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0))
-            .await
-            .map_err(|e| format!("Could not bind local socket: {e}"))?;
+    let socket = tokio::net::UdpSocket::bind((snmp::snmp_bind_addr(ip), 0))
+        .await
+        .map_err(|e| format!("Could not bind local socket: {e}"))?;
     socket
         .connect((ip, snmp::SNMP_PORT))
         .await

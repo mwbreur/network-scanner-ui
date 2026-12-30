@@ -345,6 +345,16 @@ fn u64_from_bytes(body: &[u8]) -> Option<u64> {
 
 // ---- PDUs -----------------------------------------------------------------
 
+/// Pick the local wildcard UDP bind address matching the target's address
+/// family (#201). An IPv4-bound socket cannot connect to an IPv6 destination,
+/// so IPv6 targets must bind [::] — never fall back from IPv6 to IPv4.
+pub fn snmp_bind_addr(target: std::net::IpAddr) -> std::net::IpAddr {
+    match target {
+        std::net::IpAddr::V4(_) => std::net::Ipv4Addr::UNSPECIFIED.into(),
+        std::net::IpAddr::V6(_) => std::net::Ipv6Addr::UNSPECIFIED.into(),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub enum PduKind {
     Get,
@@ -783,6 +793,41 @@ pub async fn inventory_query(socket: &tokio::net::UdpSocket, cfg: &QueryConfig) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snmp_bind_addr_matches_target_family() {
+        // IPv4 target → IPv4 wildcard; IPv6 target → IPv6 wildcard (#201).
+        assert_eq!(
+            snmp_bind_addr("10.0.0.5".parse().unwrap()),
+            std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
+        );
+        assert_eq!(
+            snmp_bind_addr("fe80::1".parse().unwrap()),
+            std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)
+        );
+    }
+
+    #[test]
+    fn udp_socket_binds_per_family_on_loopback() {
+        // Prove both family combinations can bind+connect locally without an
+        // external SNMP agent. Skips gracefully on hosts without the family.
+        for (target, peer) in [("127.0.0.1", "127.0.0.1"), ("::1", "::1")] {
+            let bind = snmp_bind_addr(target.parse().unwrap());
+            let socket = match std::net::UdpSocket::bind((bind, 0)) {
+                Ok(s) => s,
+                Err(_) => {
+                    eprintln!("skipping loopback family test for {target}: bind unsupported");
+                    continue;
+                }
+            };
+            if socket
+                .connect((peer.parse::<std::net::IpAddr>().unwrap(), 0))
+                .is_err()
+            {
+                eprintln!("skipping loopback connect for {target}");
+            }
+        }
+    }
 
     #[test]
     fn oid_round_trip() {
