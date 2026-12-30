@@ -69,8 +69,9 @@ pub fn redact_secrets(text: &str) -> String {
                     }
                     break;
                 }
-                out.push(bytes[i] as char);
-                i += 1;
+                let ch = text[i..].chars().next().expect("valid UTF-8 boundary");
+                out.push(ch);
+                i += ch.len_utf8();
             }
             continue;
         }
@@ -92,8 +93,9 @@ pub fn redact_secrets(text: &str) -> String {
             }
             continue;
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        let ch = text[i..].chars().next().expect("valid UTF-8 boundary");
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
 }
@@ -292,6 +294,15 @@ mod tests {
         let out = redact_secrets("https://user:s3cret@hooks.example.com/x");
         assert!(!out.contains("s3cret"));
         assert!(out.contains("***"));
+    }
+
+    #[test]
+    fn redaction_preserves_non_ascii_utf8() {
+        let query = redact_secrets("Webhook failed for café 🔒?token=abc123");
+        assert_eq!(query, "Webhook failed for café 🔒?token=***");
+
+        let userinfo = redact_secrets("https://münich:päss@hooks.example.com/café");
+        assert_eq!(userinfo, "https://münich:***@hooks.example.com/café");
     }
 
     #[test]
