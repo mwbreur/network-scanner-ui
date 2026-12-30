@@ -2888,18 +2888,15 @@ mod tests {
 
     #[test]
     fn write_private_atomic_failure_keeps_previous_settings() {
-        // A failed save must not truncate the previous valid settings.
+        // A failed save must not truncate or litter (#199). Renaming over an
+        // existing directory fails on every platform, exercising the failure
+        // path without Unix-specific error kinds.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("snmp-settings.json");
-        write_private_atomic(&path, b"previous-valid").unwrap();
-        // Make the target a directory so the rename fails deterministically.
-        std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(write_private_atomic(&path, b"new-content").is_err());
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap_err().kind(),
-            std::io::ErrorKind::IsADirectory
-        );
+        // The pre-existing target is untouched.
+        assert!(path.is_dir());
         // Temp file cleaned up after the failure.
         let tmp_litter: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
