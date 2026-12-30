@@ -1393,14 +1393,30 @@ pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result
 
 #[tauri::command]
 fn snmp_get_settings(app: AppHandle) -> snmp::SnmpSettingsView {
-    // Community is never returned - only the redacted view.
-    load_snmp_settings(&app).view()
+    // Community is never returned - only the redacted view. The flag-aware
+    // view also checks whether a keyringed community still resolves (#199).
+    snmp_settings_view(&load_snmp_settings(&app), &snmp::OsSecretBackend)
+}
+
+/// Redacted view that accounts for a keyringed community (#199): `has_community`
+/// reflects the resolved credential, never its value.
+fn snmp_settings_view(
+    settings: &snmp::SnmpSettings,
+    backend: &dyn snmp::SecretBackend,
+) -> snmp::SnmpSettingsView {
+    let mut view = settings.view();
+    if settings.community_in_keyring {
+        view.has_community = backend.read().is_some();
+    }
+    view
 }
 
 /// Persist SNMP settings locally (never part of exported profiles/snapshots).
-/// The community string stays in app-data with 0600 permissions until an OS
-/// credential store is wired in; saving is atomic so a failure cannot leave
-/// truncated settings behind (#199).
+/// The community string moves into the OS credential store when one is
+/// available (Keychain / Credential Manager / Secret Service); the JSON then
+/// keeps only a reference. Without a store it stays in the app-data file with
+/// 0600 permissions. Saving is atomic so a failure cannot leave truncated
+/// settings behind (#199).
 #[tauri::command]
 fn snmp_save_settings(
     app: AppHandle,
@@ -1416,12 +1432,14 @@ fn snmp_save_settings(
     if let Some(c) = settings.community.as_mut() {
         c.truncate(64); // community strings are short; bound the field
     }
+    // Keyring when available, hardened plaintext file otherwise (#199).
+    snmp::place_community(&snmp::OsSecretBackend, &mut settings);
     let path = snmp_settings_path(&app)?;
     let payload = serde_json::to_string_pretty(&settings)
         .map_err(|e| format!("Invalid SNMP settings: {e}"))?;
     write_private_atomic(&path, payload.as_bytes())
         .map_err(|e| format!("Could not save SNMP settings: {e}"))?;
-    Ok(settings.view())
+    Ok(snmp_settings_view(&settings, &snmp::OsSecretBackend))
 }
 
 /// Opt-in read-only SNMP inventory for one host. Refuses to run until the
@@ -1438,7 +1456,9 @@ async fn snmp_query(
             "SNMP queries are disabled. Enable SNMP in settings first (opt-in).".to_string(),
         );
     }
-    let Some(community) = settings.community.filter(|c| !c.is_empty()) else {
+    let Some(community) =
+        snmp::resolve_community(&snmp::OsSecretBackend, &settings).filter(|c| !c.is_empty())
+    else {
         return Err("No SNMP community configured.".to_string());
     };
     let ip: std::net::IpAddr = host
@@ -2903,5 +2923,110 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
             .collect();
         assert!(tmp_litter.is_empty());
+    }
+
+    // ---- keyring community placement (#199) --------------------------------
+
+    struct FakeStore {
+        available: bool,
+        secret: Option<String>,
+    }
+
+    impl snmp::SecretBackend for FakeStore {
+        fn read(&self) -> Option<String> {
+            if self.available {
+                self.secret.clone()
+            } else {
+                None
+            }
+        }
+        fn write(&self, _secret: &str) -> Result<(), String> {
+            if self.available {
+                Ok(())
+            } else {
+                Err("store unavailable".to_string())
+            }
+        }
+        fn delete(&self) -> Result<(), String> {
+            if self.available {
+                Ok(())
+            } else {
+                Err("store unavailable".to_string())
+            }
+        }
+    }
+
+    fn fake_store(available: bool) -> FakeStore {
+        FakeStore {
+            available,
+            secret: None,
+        }
+    }
+
+    #[test]
+    fn place_community_migrates_to_keyring_and_json_holds_no_plaintext() {
+        let mut settings = snmp::SnmpSettings {
+            enabled: true,
+            community: Some("secret-community".into()),
+            ..Default::default()
+        };
+        snmp::place_community(&fake_store(true), &mut settings);
+        assert!(settings.community.is_none());
+        assert!(settings.community_in_keyring);
+        // The persisted JSON must not contain the credential (#199 test req).
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(!json.contains("secret-community"));
+        assert!(json.contains("\"community_in_keyring\":true"));
+    }
+
+    #[test]
+    fn place_community_falls_back_to_restricted_file_when_store_unavailable() {
+        let mut settings = snmp::SnmpSettings {
+            enabled: true,
+            community: Some("secret-community".into()),
+            ..Default::default()
+        };
+        snmp::place_community(&fake_store(false), &mut settings);
+        // Fail-open into the hardened 0600 file path, never into CWD.
+        assert_eq!(settings.community.as_deref(), Some("secret-community"));
+        assert!(!settings.community_in_keyring);
+    }
+
+    #[test]
+    fn place_community_clear_removes_stored_credential() {
+        let mut settings = snmp::SnmpSettings {
+            enabled: true,
+            community: None,
+            community_in_keyring: true,
+            ..Default::default()
+        };
+        snmp::place_community(&fake_store(true), &mut settings);
+        assert!(!settings.community_in_keyring);
+        assert!(settings.community.is_none());
+    }
+
+    #[test]
+    fn resolve_community_reads_keyring_when_flagged() {
+        let store = FakeStore {
+            available: true,
+            secret: Some("from-store".into()),
+        };
+        let flagged = snmp::SnmpSettings {
+            community_in_keyring: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            snmp::resolve_community(&store, &flagged).as_deref(),
+            Some("from-store")
+        );
+        // Unflagged settings resolve from the file field only.
+        let plain = snmp::SnmpSettings {
+            community: Some("from-file".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            snmp::resolve_community(&store, &plain).as_deref(),
+            Some("from-file")
+        );
     }
 }
