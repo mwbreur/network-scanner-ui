@@ -22,6 +22,11 @@ pub struct WebhookResult {
 /// Returns None for anything unparseable — callers map that to a redacted error.
 pub fn parse_webhook_url(raw: &str) -> Option<(bool, String, u16, String)> {
     let parsed = url::Url::parse(raw).ok()?;
+    // URL userinfo was never a supported authentication mechanism; reject it
+    // rather than silently ignoring credentials or leaking them in Host.
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
     let https = match parsed.scheme() {
         "https" => true,
         "http" => false,
@@ -363,6 +368,7 @@ mod tests {
         assert!(parse_webhook_url("ftp://x.example/").is_none());
         assert!(parse_webhook_url("https://:443/path").is_none());
         assert!(parse_webhook_url("http://hooks.example.com:0/").is_none());
+        assert!(parse_webhook_url("https://user:secret@hooks.example.com/hook").is_none());
         assert!(parse_webhook_url("https://localhost:99999/x").is_none());
         assert!(parse_webhook_url("https://host.example:notaport/").is_none());
     }
