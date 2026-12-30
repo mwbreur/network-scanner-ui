@@ -1328,19 +1328,67 @@ fn delete_snapshot(app: AppHandle, id: String) -> Result<(), String> {
 
 const SNMP_SETTINGS_FILE: &str = "snmp-settings.json";
 
-fn snmp_settings_path(app: &AppHandle) -> PathBuf {
+fn snmp_settings_path(app: &AppHandle) -> Result<PathBuf, String> {
+    // Fail closed when app-data cannot be resolved (#199): never silently
+    // fall back to the current working directory, which may be a shared
+    // project/install location rather than private app data.
     app.path()
         .app_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join(SNMP_SETTINGS_FILE)
+        .map_err(|e| format!("Could not resolve app data directory: {e}"))
+        .map(|dir| dir.join(SNMP_SETTINGS_FILE))
 }
 
-/// Load the local SNMP settings file; missing/corrupt falls back to disabled.
+/// Load the local SNMP settings file; missing/corrupt/unresolvable falls back
+/// to disabled (fail closed — no community without a readable settings file).
 fn load_snmp_settings(app: &AppHandle) -> snmp::SnmpSettings {
-    std::fs::read_to_string(snmp_settings_path(app))
+    snmp_settings_path(app)
         .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|raw| serde_json::from_str::<snmp::SnmpSettings>(&raw).ok())
         .unwrap_or_default()
+}
+
+/// Write `bytes` to `path` atomically (#199): stage in a sibling temp file,
+/// tighten permissions on Unix (0600 — the file may hold the SNMP community
+/// string), then rename over the target. A failed write leaves the previous
+/// valid settings untouched; the temp file is cleaned up on error.
+///
+/// On Windows the per-user ACL of app-data already restricts access, so no
+/// extra permission step is applied there.
+pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "settings path has no parent dir",
+            )
+        })?;
+    std::fs::create_dir_all(dir)?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("settings");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let tmp = dir.join(format!(".{file_name}.tmp-{}-{nanos}", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        std::fs::write(&tmp, bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 #[tauri::command]
@@ -1350,6 +1398,9 @@ fn snmp_get_settings(app: AppHandle) -> snmp::SnmpSettingsView {
 }
 
 /// Persist SNMP settings locally (never part of exported profiles/snapshots).
+/// The community string stays in app-data with 0600 permissions until an OS
+/// credential store is wired in; saving is atomic so a failure cannot leave
+/// truncated settings behind (#199).
 #[tauri::command]
 fn snmp_save_settings(
     app: AppHandle,
@@ -1365,11 +1416,11 @@ fn snmp_save_settings(
     if let Some(c) = settings.community.as_mut() {
         c.truncate(64); // community strings are short; bound the field
     }
-    std::fs::write(
-        snmp_settings_path(&app),
-        serde_json::to_string_pretty(&settings).unwrap_or_default(),
-    )
-    .map_err(|e| format!("Could not save SNMP settings: {e}"))?;
+    let path = snmp_settings_path(&app)?;
+    let payload = serde_json::to_string_pretty(&settings)
+        .map_err(|e| format!("Invalid SNMP settings: {e}"))?;
+    write_private_atomic(&path, payload.as_bytes())
+        .map_err(|e| format!("Could not save SNMP settings: {e}"))?;
     Ok(settings.view())
 }
 
@@ -2806,5 +2857,51 @@ mod tests {
             user_stopped: false,
         };
         assert!(refuse_if_busy(&mut both).is_err());
+    }
+
+    #[test]
+    fn write_private_atomic_round_trip_and_permissions() {
+        // #199: settings file (may hold the community) is written atomically
+        // with restrictive permissions on Unix.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("snmp-settings.json");
+        write_private_atomic(&path, b"{\"community\":\"secret\"}").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"community\":\"secret\"}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(
+                mode & 0o777,
+                0o600,
+                "settings file must not be group/world readable"
+            );
+        }
+        // No temp litter left behind.
+        let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(entries.len(), 1);
+    }
+
+    #[test]
+    fn write_private_atomic_failure_keeps_previous_settings() {
+        // A failed save must not truncate or litter (#199). Renaming over an
+        // existing directory fails on every platform, exercising the failure
+        // path without Unix-specific error kinds.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("snmp-settings.json");
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_private_atomic(&path, b"new-content").is_err());
+        // The pre-existing target is untouched.
+        assert!(path.is_dir());
+        // Temp file cleaned up after the failure.
+        let tmp_litter: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(tmp_litter.is_empty());
     }
 }

@@ -6,6 +6,10 @@ Only the latest published release is supported for security fixes. Older release
 
 The `main` branch may contain unreleased changes and should not be treated as a supported production release.
 
+## Local data and credentials
+
+Scan settings, profiles, and snapshots live in the per-user app-data directory; the app never falls back to the working directory for persistent data. The SNMP v2c community string is stored only in that directory (`snmp-settings.json`), written atomically with `0600` permissions on Unix (per-user ACLs on Windows). It is never returned to the UI, logged, or included in exported profiles/snapshots. An OS credential-store integration (Keychain / Credential Manager / Secret Service) is planned as a follow-up; until then, treat the app-data directory as sensitive local storage.
+
 ## Reporting a vulnerability
 
 Please do not publish exploit details, sensitive network data, credentials, packet captures, or affected device information in a public issue.
