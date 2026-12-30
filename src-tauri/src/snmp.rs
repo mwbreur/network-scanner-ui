@@ -226,22 +226,27 @@ fn parse_tlv(buf: &[u8]) -> Option<Tlv<'_>> {
         len_byte as usize
     } else {
         let n = (len_byte & 0x7f) as usize;
-        if n == 0 || buf.len() < i + n {
+        if n == 0 || n > std::mem::size_of::<usize>() {
+            return None;
+        }
+        let length_end = i.checked_add(n)?;
+        if length_end > buf.len() {
             return None;
         }
         let mut l = 0usize;
-        for j in 0..n {
-            l = (l << 8) | buf[i + j] as usize;
+        for byte in &buf[i..length_end] {
+            l = l.checked_mul(256)?.checked_add(*byte as usize)?;
         }
-        i += n;
-        if buf.len() < i + l {
-            return None;
-        }
+        i = length_end;
         l
     };
+    let body_end = i.checked_add(len)?;
+    if body_end > buf.len() {
+        return None;
+    }
     Some(Tlv {
         tag,
-        body: &buf.get(i..i + len)?,
+        body: &buf[i..body_end],
     })
 }
 
@@ -779,6 +784,24 @@ mod tests {
             let enc = ber_int(v);
             assert_eq!(i64_from_signed_bytes(&enc), Some(v), "int round trip {v}");
         }
+    }
+
+    #[test]
+    fn ber_tlv_rejects_overflowing_or_oversized_lengths() {
+        // BER length-of-length cannot exceed the platform usize width.
+        let too_wide = std::mem::size_of::<usize>() + 1;
+        let mut oversized = vec![TAG_OCTET, 0x80 | too_wide as u8];
+        oversized.extend(std::iter::repeat_n(0, too_wide));
+        assert!(parse_tlv(&oversized).is_none());
+
+        // Even a usize-sized length can overflow when added to the header size.
+        let mut overflowing_end = vec![TAG_OCTET, 0x80 | std::mem::size_of::<usize>() as u8];
+        overflowing_end.extend(std::iter::repeat_n(0xff, std::mem::size_of::<usize>()));
+        assert!(parse_tlv(&overflowing_end).is_none());
+
+        // Truncated length bytes and a truncated payload remain rejected.
+        assert!(parse_tlv(&[TAG_OCTET, 0x82, 0x01]).is_none());
+        assert!(parse_tlv(&[TAG_OCTET, 0x02, 0x01]).is_none());
     }
 
     #[test]
