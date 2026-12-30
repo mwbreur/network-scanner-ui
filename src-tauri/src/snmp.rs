@@ -400,7 +400,7 @@ pub struct ResponseMsg {
     #[cfg(test)]
     pub version: i64,
     #[cfg(test)]
-    pub kind: Option<PduKind>,
+    pub pdu_tag: u8,
     pub error_status: i64,
     /// (oid string, value) pairs in wire order; undecodable bindings dropped.
     pub bindings: Vec<(String, SnValue)>,
@@ -414,18 +414,20 @@ pub fn decode_message(bytes: &[u8]) -> Option<ResponseMsg> {
         return None;
     }
     let mut cur = seq.body;
-    let _version = decode_value(&parse_tlv(cur)?)?.into_int()?;
+    let version = decode_value(&parse_tlv(cur)?)?.into_int()?;
+    if version != VERSION_V2C {
+        return None;
+    }
     #[cfg(test)]
-    let version = _version;
+    let decoded_version = version;
     cur = skip_tlv(cur);
 
     let pdu = parse_tlv(cur)?;
+    if pdu.tag != 0xA2 {
+        return None;
+    }
     #[cfg(test)]
-    let kind = match pdu.tag {
-        0xA0 => Some(PduKind::Get),
-        0xA1 => Some(PduKind::GetNext),
-        _ => None,
-    };
+    let pdu_tag = pdu.tag;
 
     // PDU body: request-id, error-status, error-index, varbindlist.
     let mut cur = pdu.body;
@@ -461,9 +463,9 @@ pub fn decode_message(bytes: &[u8]) -> Option<ResponseMsg> {
     }
     Some(ResponseMsg {
         #[cfg(test)]
-        version,
+        version: decoded_version,
         #[cfg(test)]
-        kind,
+        pdu_tag,
         error_status: status,
         bindings,
     })
@@ -890,9 +892,12 @@ mod tests {
         }
     }
 
-    /// Fixture bytes of a classic v2c GET response carrying one varbind:
-    /// OID 1.3.6.1.2.1.1.1.0 -> "Linux nsr-test 5.15".
+    /// Fixture bytes of a v2c response carrying one sysDescr varbind.
     fn sysdescr_fixture() -> Vec<u8> {
+        sysdescr_fixture_with(VERSION_V2C, 0xA2)
+    }
+
+    fn sysdescr_fixture_with(version: i64, pdu_tag: u8) -> Vec<u8> {
         let text = b"Linux nsr-test 5.15";
         let value = {
             let mut v = vec![TAG_OCTET];
@@ -922,12 +927,12 @@ mod tests {
             b
         };
         let pdu = {
-            let mut p = vec![0xA0];
+            let mut p = vec![pdu_tag];
             p.extend(ber_len(pdu_body.len()));
             p.extend(pdu_body);
             p
         };
-        let body = [encode_value(&SnValue::Integer(VERSION_V2C)), pdu].concat();
+        let body = [encode_value(&SnValue::Integer(version)), pdu].concat();
         let mut msg = vec![0x30];
         msg.extend(ber_len(body.len()));
         msg.extend(body);
@@ -938,7 +943,7 @@ mod tests {
     fn fixture_sysdescr_parses() {
         let resp = decode_message(&sysdescr_fixture()).expect("decode");
         assert_eq!(resp.version, VERSION_V2C);
-        assert_eq!(resp.kind, Some(PduKind::Get));
+        assert_eq!(resp.pdu_tag, 0xA2);
         assert_eq!(resp.error_status, 0);
         assert_eq!(resp.bindings.len(), 1);
         let (oid, val) = &resp.bindings[0];
@@ -967,7 +972,7 @@ mod tests {
         let ei = encode_value(&SnValue::Integer(0));
         let mut pdu_body = [ri, es, ei].concat();
         pdu_body.extend(vec![0x30, 0]); // empty varbind list
-        let mut pdu = vec![0xA0];
+        let mut pdu = vec![0xA2];
         pdu.extend(ber_len(pdu_body.len()));
         pdu.extend(pdu_body);
         let body = [encode_value(&SnValue::Integer(VERSION_V2C)), pdu].concat();
@@ -982,17 +987,16 @@ mod tests {
     }
 
     #[test]
-    fn encode_message_round_trips_through_decoder() {
+    fn encode_message_uses_request_pdu_and_is_not_a_response() {
         let raw = encode_message(
             PduKind::Get,
             42,
             &[OID_SYS_NAME.to_string(), OID_IF_NUMBER.to_string()],
         );
-        let resp = decode_message(&raw);
-        let resp = resp.expect("decode own message");
-        assert_eq!(resp.kind, Some(PduKind::Get));
-        assert_eq!(resp.bindings.len(), 2);
-        assert_eq!(resp.bindings[0].0, OID_SYS_NAME);
+        let outer = parse_tlv(&raw).expect("outer sequence");
+        let pdu = parse_tlv(skip_tlv(outer.body)).expect("GET PDU");
+        assert_eq!(pdu.tag, 0xA0);
+        assert!(decode_message(&raw).is_none());
         // Community wrapper stays decodable at the envelope level.
         let wrapped = wrap_community(&raw, "public");
         assert!(wrapped.len() > raw.len());
@@ -1001,8 +1005,17 @@ mod tests {
     #[test]
     fn getnext_pdu_kind_encoded() {
         let raw = encode_message(PduKind::GetNext, 1, &[OID_IF_NUMBER.to_string()]);
-        let resp = decode_message(&raw).expect("decode");
-        assert_eq!(resp.kind, Some(PduKind::GetNext));
+        let outer = parse_tlv(&raw).expect("outer sequence");
+        let pdu = parse_tlv(skip_tlv(outer.body)).expect("GETNEXT PDU");
+        assert_eq!(pdu.tag, 0xA1);
+        assert!(decode_message(&raw).is_none());
+    }
+
+    #[test]
+    fn response_decoder_rejects_wrong_version_and_non_response_pdu() {
+        assert!(decode_message(&sysdescr_fixture_with(0, 0xA2)).is_none());
+        assert!(decode_message(&sysdescr_fixture_with(VERSION_V2C, 0xA0)).is_none());
+        assert!(decode_message(&sysdescr_fixture_with(VERSION_V2C, 0xA1)).is_none());
     }
 
     #[test]
