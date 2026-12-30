@@ -20,31 +20,39 @@ pub struct WebhookResult {
 
 /// Parse `scheme://host[:port]/path` into (https, host, port, path). Pure.
 /// Returns None for anything unparseable — callers map that to a redacted error.
-pub fn parse_webhook_url(url: &str) -> Option<(bool, String, u16, String)> {
-    let (https, rest) = url
-        .strip_prefix("https://")
-        .map(|r| (true, r))
-        .or_else(|| url.strip_prefix("http://").map(|r| (false, r)))?;
-    let (hostport, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
+pub fn parse_webhook_url(raw: &str) -> Option<(bool, String, u16, String)> {
+    let parsed = url::Url::parse(raw).ok()?;
+    let https = match parsed.scheme() {
+        "https" => true,
+        "http" => false,
+        _ => return None,
     };
-    if hostport.is_empty()
-        || (!hostport.contains('.') && !hostport.eq_ignore_ascii_case("localhost"))
-    {
-        return None;
+    let host = parsed.host_str()?.to_string();
+    let port = parsed.port_or_known_default()?;
+    let mut path = parsed.path().to_string();
+    if path.is_empty() {
+        path.push('/');
     }
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) => {
-            let port: u16 = p.parse().ok()?;
-            if port == 0 || h.is_empty() {
-                return None;
-            }
-            (h.to_string(), port)
-        }
-        None => (hostport.to_string(), if https { 443 } else { 80 }),
+    if let Some(query) = parsed.query() {
+        path.push('?');
+        path.push_str(query);
+    }
+    Some((https, host, port, path))
+}
+
+/// Format the HTTP Host header, retaining non-default ports and IPv6 brackets.
+fn webhook_host_header(host: &str, port: u16, https: bool) -> String {
+    let authority = if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]")
+    } else {
+        host.to_string()
     };
-    Some((https, host, port, path.to_string()))
+    let default_port = if https { 443 } else { 80 };
+    if port == default_port {
+        authority
+    } else {
+        format!("{authority}:{port}")
+    }
 }
 
 /// Redact secret-bearing values: `token=…`, `secret=…`, `key=…`, `password=…`,
@@ -158,6 +166,7 @@ pub async fn notify_webhook(url: String, payload: String) -> Result<WebhookResul
     }
     let (https, host, port, path) =
         parse_webhook_url(&url).ok_or_else(|| "invalid webhook url".to_string())?;
+    let host_header = webhook_host_header(&host, port, https);
     serde_json::from_str::<serde_json::Value>(&payload)
         .map_err(|_| "webhook payload must be valid JSON".to_string())?;
 
@@ -213,9 +222,9 @@ pub async fn notify_webhook(url: String, payload: String) -> Result<WebhookResul
         .await
         .map_err(|_| "TLS handshake timed out".to_string())?
         .map_err(|e| format!("TLS handshake failed: {}", redact_secrets(&e.to_string())))?;
-        return post_json(tls, &host, &path, &payload).await;
+        return post_json(tls, &host_header, &path, &payload).await;
     }
-    post_json(stream, &host, &path, &payload).await
+    post_json(stream, &host_header, &path, &payload).await
 }
 
 #[cfg(test)]
@@ -273,6 +282,48 @@ mod tests {
     fn parses_http_explicit_port_and_root_path() {
         let p = parse_webhook_url("http://127.0.0.1:8080/").unwrap();
         assert_eq!(p, (false, "127.0.0.1".to_string(), 8080, "/".to_string()));
+    }
+
+    #[test]
+    fn accepts_internal_and_ipv6_webhook_hosts() {
+        assert_eq!(
+            parse_webhook_url("http://grafana:3000/hook"),
+            Some((false, "grafana".to_string(), 3000, "/hook".to_string()))
+        );
+        assert_eq!(
+            parse_webhook_url("http://[::1]:8080/hook"),
+            Some((false, "::1".to_string(), 8080, "/hook".to_string()))
+        );
+        assert_eq!(
+            parse_webhook_url("https://[2001:db8::1]/hook"),
+            Some((true, "2001:db8::1".to_string(), 443, "/hook".to_string()))
+        );
+    }
+
+    #[test]
+    fn query_only_urls_and_fragments_are_normalized() {
+        assert_eq!(
+            parse_webhook_url("https://hooks.example.com?token=secret#ignored"),
+            Some((
+                true,
+                "hooks.example.com".to_string(),
+                443,
+                "/?token=secret".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_webhook_url("https://hooks.example.com/path?token=x#fragment")
+                .unwrap()
+                .3,
+            "/path?token=x"
+        );
+    }
+
+    #[test]
+    fn host_header_keeps_non_default_ports_and_ipv6_brackets() {
+        assert_eq!(webhook_host_header("hooks.example.com", 8443, true), "hooks.example.com:8443");
+        assert_eq!(webhook_host_header("::1", 8080, false), "[::1]:8080");
+        assert_eq!(webhook_host_header("hooks.example.com", 443, true), "hooks.example.com");
     }
 
     #[test]
