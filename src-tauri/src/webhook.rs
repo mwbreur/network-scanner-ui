@@ -262,7 +262,10 @@ mod tests {
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
                 MAX_WEBHOOK_RESPONSE_BYTES + 1
             );
-            server.write_all(response.as_bytes()).await.expect("write headers");
+            server
+                .write_all(response.as_bytes())
+                .await
+                .expect("write headers");
             server
                 .write_all(&vec![b'x'; MAX_WEBHOOK_RESPONSE_BYTES + 1])
                 .await
@@ -341,9 +344,15 @@ mod tests {
 
     #[test]
     fn host_header_keeps_non_default_ports_and_ipv6_brackets() {
-        assert_eq!(webhook_host_header("hooks.example.com", 8443, true), "hooks.example.com:8443");
+        assert_eq!(
+            webhook_host_header("hooks.example.com", 8443, true),
+            "hooks.example.com:8443"
+        );
         assert_eq!(webhook_host_header("::1", 8080, false), "[::1]:8080");
-        assert_eq!(webhook_host_header("hooks.example.com", 443, true), "hooks.example.com");
+        assert_eq!(
+            webhook_host_header("hooks.example.com", 443, true),
+            "hooks.example.com"
+        );
     }
 
     #[test]
