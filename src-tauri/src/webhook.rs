@@ -44,6 +44,16 @@ pub fn parse_webhook_url(raw: &str) -> Option<(bool, String, u16, String)> {
     Some((https, host, port, path))
 }
 
+/// Build a verified-TLS server name for either DNS names or IP literals.
+fn webhook_server_name(host: &str) -> Result<rustls_pki_types::ServerName<'static>, String> {
+    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+        Ok(rustls_pki_types::ServerName::from(address))
+    } else {
+        rustls_pki_types::ServerName::try_from(host.to_string())
+            .map_err(|_| "invalid webhook hostname for TLS".to_string())
+    }
+}
+
 /// Format the HTTP Host header, retaining non-default ports and IPv6 brackets.
 fn webhook_host_header(host: &str, port: u16, https: bool) -> String {
     let authority = if host.parse::<std::net::Ipv6Addr>().is_ok() {
@@ -188,8 +198,7 @@ pub async fn notify_webhook(url: String, payload: String) -> Result<WebhookResul
     if https {
         use rustls_pki_types::ServerName;
         // Owned ('static) name so the TLS connection does not borrow `host`.
-        let server_name = ServerName::try_from(host.clone())
-            .map_err(|_| "invalid webhook hostname for TLS".to_string())?;
+        let server_name = webhook_server_name(&host)?;
         // Verified TLS against OS trust anchors (ring provider pre-installed by
         // run()); no client auth. Never an accept-any verifier — a webhook that
         // carries credentials must not be MITM-able.
@@ -321,6 +330,14 @@ mod tests {
                 .3,
             "/path?token=x"
         );
+    }
+
+    #[test]
+    fn tls_server_names_support_dns_and_ip_literals() {
+        assert!(webhook_server_name("hooks.example.com").is_ok());
+        assert!(webhook_server_name("127.0.0.1").is_ok());
+        assert!(webhook_server_name("::1").is_ok());
+        assert!(webhook_server_name("2001:db8::1").is_ok());
     }
 
     #[test]
