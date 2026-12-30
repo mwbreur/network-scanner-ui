@@ -67,56 +67,86 @@ pub fn ber_len(len: usize) -> Vec<u8> {
     out
 }
 
-/// Base-128 OID encoding (first two arcs packed as 40*a+b).
+/// Append one ASN.1 base-128 subidentifier.
+fn encode_base128_subidentifier(value: u64, out: &mut Vec<u8>) {
+    let mut chunks = vec![(value & 0x7f) as u8];
+    let mut rest = value >> 7;
+    while rest > 0 {
+        chunks.push((rest & 0x7f) as u8);
+        rest >>= 7;
+    }
+    for (index, chunk) in chunks.iter().rev().enumerate() {
+        let continuation = index + 1 < chunks.len();
+        out.push(*chunk | if continuation { 0x80 } else { 0 });
+    }
+}
+
+/// Base-128 OID encoding. The combined first two arcs are also a base-128
+/// subidentifier (not a single byte), as required for first-arc value 2.
 pub fn ber_encode_oid(oid: &str) -> Vec<u8> {
-    let parts: Vec<u64> = oid
+    let Some(parts) = oid
         .split('.')
-        .filter_map(|p| p.trim().parse::<u64>().ok())
-        .collect();
-    if parts.len() < 2 {
+        .map(|part| part.trim().parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Vec::new();
+    };
+    if parts.len() < 2 || parts[0] > 2 || (parts[0] < 2 && parts[1] > 39) {
         return Vec::new();
     }
-    let mut out = vec![(parts[0] * 40 + parts[1]) as u8];
+    let Some(first) = parts[0]
+        .checked_mul(40)
+        .and_then(|arc| arc.checked_add(parts[1]))
+    else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    encode_base128_subidentifier(first, &mut out);
     for &sub in &parts[2..] {
-        let mut chunk = vec![sub & 0x7f];
-        let mut rest = sub >> 7;
-        while rest > 0 {
-            chunk.push(rest & 0x7f);
-            rest >>= 7;
-        }
-        chunk.reverse();
-        for c in chunk {
-            out.push(((c & 0x7f) | 0x80) as u8); // continuation bit, last byte cleared below
-        }
-        *out.last_mut().unwrap() &= 0x7f;
+        encode_base128_subidentifier(sub, &mut out);
     }
     out
 }
 
+/// Decode one base-128 OID subidentifier with checked arithmetic.
+fn decode_base128_subidentifier(bytes: &[u8], index: &mut usize) -> Option<u64> {
+    let mut value = 0u64;
+    loop {
+        let byte = *bytes.get(*index)?;
+        *index += 1;
+        value = value
+            .checked_mul(128)?
+            .checked_add((byte & 0x7f) as u64)?;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+    }
+}
+
 /// Base-128 OID decoding back to dotted string.
 pub fn ber_decode_oid(bytes: &[u8]) -> Option<String> {
-    if bytes.len() < 2 {
+    if bytes.is_empty() {
         return None;
     }
-    let first = bytes[0];
-    let mut parts = vec![(first / 40) as u64, (first % 40) as u64];
-    let mut i = 1;
-    while i < bytes.len() {
-        let mut sub: u64 = 0;
-        loop {
-            let b = *bytes.get(i)?;
-            i += 1;
-            sub = (sub << 7) | (b & 0x7f) as u64;
-            if b & 0x80 == 0 {
-                break;
-            }
-        }
-        parts.push(sub);
+    let mut index = 0usize;
+    let first = decode_base128_subidentifier(bytes, &mut index)?;
+    let first_arc = if first < 40 {
+        0
+    } else if first < 80 {
+        1
+    } else {
+        2
+    };
+    let second_arc = first - first_arc * 40;
+    let mut parts = vec![first_arc, second_arc];
+    while index < bytes.len() {
+        parts.push(decode_base128_subidentifier(bytes, &mut index)?);
     }
     Some(
         parts
             .iter()
-            .map(|p| p.to_string())
+            .map(|part| part.to_string())
             .collect::<Vec<_>>()
             .join("."),
     )
@@ -749,14 +779,29 @@ mod tests {
     #[test]
     fn oid_round_trip() {
         for oid in [
+            "1.3",
             "1.3.6.1.2.1.1.1.0",
             "1.3.6.1.2.1.2.2.1.5.1",
             "1.2.840.10036.1",
             "1.3.6.1.4.1.890.635.1.2.7.2.2.2.3",
+            "2.175.1",
+            "2.840.113549.1.1.1",
         ] {
             let enc = ber_encode_oid(oid);
             assert_eq!(ber_decode_oid(&enc).as_deref(), Some(oid));
         }
+    }
+
+    #[test]
+    fn oid_rejects_invalid_arcs_and_overflowing_subidentifiers() {
+        assert!(ber_encode_oid("3.1").is_empty());
+        assert!(ber_encode_oid("1.40").is_empty());
+        assert!(ber_encode_oid("1..3").is_empty());
+
+        let mut overflowing = vec![0x2b];
+        overflowing.extend(std::iter::repeat_n(0xff, 9));
+        overflowing.push(0x7f);
+        assert!(ber_decode_oid(&overflowing).is_none());
     }
 
     #[test]
