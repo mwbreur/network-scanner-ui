@@ -373,7 +373,6 @@ pub(crate) fn sample_range(addr: Ipv6Addr, len: u8) -> (String, String) {
     (first.to_string(), last.to_string())
 }
 
-
 /// Scan one IPv6 prefix: enumerate up to the cap, TCP-probe every port with a
 /// short timeout, and attach reverse-DNS hostnames (ip6.arpa PTR names).
 /// Returns discovered hosts keyed by address string. IPv4 scanning is
