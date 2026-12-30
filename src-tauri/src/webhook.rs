@@ -236,7 +236,7 @@ mod tests {
             let mut request = [0u8; 1024];
             let _ = server.read(&mut request).await;
             let response = format!(
-                "HTTP/1.1 200 OK\\r\\nContent-Length: {}\\r\\n\\r\\n",
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
                 MAX_WEBHOOK_RESPONSE_BYTES + 1
             );
             server.write_all(response.as_bytes()).await.expect("write headers");
