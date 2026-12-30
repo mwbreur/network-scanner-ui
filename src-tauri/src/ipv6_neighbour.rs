@@ -77,6 +77,7 @@ pub struct CoverageReport {
     pub note: String,
 }
 
+#[cfg(any(target_os = "linux", test))]
 const NDP_STATES: [&str; 6] = [
     "REACHABLE",
     "STALE",
@@ -96,6 +97,7 @@ fn split_zone(raw: &str) -> (&str, Option<&str>) {
 
 /// Parse one Linux `ip -6 neigh` line. Format: "<addr> dev <iface> [lladdr
 /// <mac>] [router] <STATE>". Malformed lines yield None (skipped by callers).
+#[cfg(any(target_os = "linux", test))]
 pub fn parse_ip_neigh_line(line: &str) -> Option<NeighbourEntry> {
     let cols: Vec<&str> = line.split_whitespace().collect();
     if cols.len() < 3 {
