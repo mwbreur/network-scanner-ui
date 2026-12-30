@@ -333,7 +333,7 @@ mod tests {
     #[test]
     fn rejects_bad_urls() {
         assert!(parse_webhook_url("ftp://x.example/").is_none());
-        assert!(parse_webhook_url("https:///nohost").is_none());
+        assert!(parse_webhook_url("https://:443/path").is_none());
         assert!(parse_webhook_url("https://localhost:99999/x").is_none());
         assert!(parse_webhook_url("https://host.example:notaport/").is_none());
     }
