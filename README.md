@@ -15,6 +15,17 @@
   <a href="https://github.com/mwbreur/network-scanner-ui/issues">Report a bug or request a feature</a>
 </p>
 
+<!-- Screenshot placement for issue #208: once the captures described in
+     docs/assets/README.md exist, delete this comment wrapper and keep the
+     two image lines. Do not embed img/hostlist.png — it shows the old UI.
+<p align="center">
+  <img src="docs/assets/screenshot-inventory.png" alt="Network Scanner device inventory with demo data: a table of discovered devices with addresses, vendors, open ports and last-seen times" width="100%" />
+</p>
+<p align="center">
+  <img src="docs/assets/screenshot-topology.png" alt="Network Scanner topology view with demo data: devices grouped by subnet in an interactive map" width="100%" />
+</p>
+-->
+
 Network Scanner scans networks you are authorised to assess and turns the results into a searchable device inventory. The desktop app uses a native Rust scanning engine. The hosted browser demo uses simulated data because browsers cannot open arbitrary TCP sockets.
 
 ## At a glance
@@ -142,6 +153,7 @@ The alert timeline can report new devices, devices missing for a configurable nu
 - **Scan comparison screen**: snapshot pairs show added/removed devices and changed ports/services/certificates. Incomplete (cancelled/failed) scans never imply device removals — the diff marks data incomplete instead.
 - **Diff reports**: export any comparison as HTML, CSV or JSON; each report documents generation timestamp, both scan scopes and incomplete-data status.
 - **Security & privacy**: local-first default — nothing is sent anywhere until a webhook URL is explicitly configured. Secret-bearing values (`token=`, `password=`, userinfo passwords) are redacted from logs, delivery history and exports. Webhook credentials are currently stored in the app's localStorage (documented limitation; an OS credential store integration is a possible follow-up).
+
 ### Export and configuration
 
 - Export inventory results as CSV, JSON or a self-contained HTML report.
@@ -227,9 +239,11 @@ src-tauri/
 
 img/
   network-overview.svg     README network illustration
-  hero.png                 Existing project hero image
-  hostlist.png             Host-list screenshot
-  pipeline.png             Scan pipeline illustration
+  hero.png                 Existing project hero image (check freshness, #208)
+  hostlist.png             Legacy host-list screenshot — stale, do not embed (#208)
+  pipeline.png             Scan pipeline illustration (check freshness, #208)
+
+docs/assets/               Screenshot capture guide + future README screenshots (#208)
 ```
 
 ## Current limitations and roadmap
