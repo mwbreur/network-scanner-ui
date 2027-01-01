@@ -12,6 +12,12 @@ import {
   dedupKey,
   redactSecret,
   maskWebhookUrl,
+  webhookHostOf,
+  webhookDisplayTarget,
+  webhookConfigured,
+  sanitizeChannels,
+  saveRulesConfig,
+  loadRulesConfig,
   buildWebhookPayload,
   recordAttempt,
   retryableDeliveries,
@@ -156,4 +162,70 @@ test("buildWebhookPayload is deterministic and carries no secrets (#171)", () =>
   assert.deepEqual(p1, p2);
   assert.equal(p1.source, "network-scanner-ui");
   assert.equal(p1.timestamp, new Date(1_700_000_000_000).toISOString());
+});
+test("maskWebhookUrl truncates secret-bearing paths (#209)", () => {
+  const secretPath = "https://hooks.example.com/api/webhooks/123456/" + "s3cr3t-path-value";
+  const masked = maskWebhookUrl(secretPath);
+  assert.ok(masked.includes("hooks.example.com/api"));
+  assert.ok(!masked.includes("s3cr3t-path-value"));
+  assert.ok(!masked.includes("123456"));
+});
+
+test("keyring-stored webhook counts as configured and enabled survives load (#209)", () => {
+  const ch = sanitizeChannels({
+    webhookEnabled: true,
+    webhookUrlInKeyring: true,
+    webhookHost: "https://hooks.example.com",
+  });
+  assert.equal(ch.webhookEnabled, true);
+  assert.equal(ch.webhookUrl, undefined);
+  assert.ok(webhookConfigured(ch));
+  assert.equal(webhookDisplayTarget(ch), "https://hooks.example.com");
+});
+
+test("sanitizeChannels drops plaintext URL next to the keyring flag (#209)", () => {
+  const ch = sanitizeChannels({
+    webhookEnabled: true,
+    webhookUrl: "https://hooks.example.com/legacy-secret",
+    webhookUrlInKeyring: true,
+    webhookHost: "https://hooks.example.com",
+  });
+  assert.equal(ch.webhookUrl, undefined);
+  assert.equal(ch.webhookEnabled, true);
+});
+
+test("saveRulesConfig never persists a plaintext URL when keyring-stored (#209)", () => {
+  const store = new Map<string, string>();
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+    },
+  };
+  try {
+    saveRulesConfig({
+      rules: DEFAULT_RULES,
+      quietHours: { enabled: false, startHour: 22, endHour: 7 },
+      channels: {
+        webhookEnabled: true,
+        webhookUrl: "https://hooks.example.com/should-not-persist",
+        webhookUrlInKeyring: true,
+        webhookHost: "https://hooks.example.com",
+      },
+    });
+    const raw = [...store.values()].join("\n");
+    assert.ok(!raw.includes("should-not-persist"));
+    const loaded = loadRulesConfig();
+    assert.equal(loaded.channels.webhookEnabled, true);
+    assert.equal(loaded.channels.webhookUrl, undefined);
+    assert.equal(loaded.channels.webhookHost, "https://hooks.example.com");
+  } finally {
+    delete (globalThis as { window?: unknown }).window;
+  }
+});
+
+test("webhookHostOf returns origin only (#209)", () => {
+  assert.equal(webhookHostOf("https://hooks.example.com:8443/a/b?x=1"), "https://hooks.example.com:8443");
+  assert.equal(webhookHostOf(undefined), undefined);
+  assert.equal(webhookHostOf("not a url"), undefined);
 });

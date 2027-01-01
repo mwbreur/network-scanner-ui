@@ -666,3 +666,20 @@ export async function notifyWebhook(url: string, payload: unknown): Promise<{ ok
   if (!isTauri) return { ok: false, status: 0 };
   return tauriInvoke("notify_webhook", { url, payload: JSON.stringify(payload) });
 }
+
+/** Issue #209: store (or, with null, delete) the webhook URL in the OS
+ * credential store, mirroring the SNMP community (#199). Resolves true when
+ * a URL is now stored; rejects when the store is unavailable or the URL is
+ * invalid, so the caller can keep the local-storage fallback deliberately.
+ * The browser demo has no credential store and always rejects. */
+export async function saveWebhookUrlSecret(url: string | null): Promise<boolean> {
+  if (!isTauri) throw new Error("OS credential store requires the desktop app");
+  return tauriInvoke<boolean>("webhook_url_save", { url });
+}
+
+/** Issue #209: deliver to the webhook URL held in the OS credential store.
+ * The URL itself never crosses IPC back into the renderer. */
+export async function notifyWebhookStored(payload: unknown): Promise<{ ok: boolean; status: number }> {
+  if (!isTauri) return { ok: false, status: 0 };
+  return tauriInvoke("notify_webhook_stored", { payload: JSON.stringify(payload) });
+}

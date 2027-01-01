@@ -2,7 +2,7 @@
 // alert events with acknowledge/mute controls and per-category toggles.
 
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/utils";
@@ -12,7 +12,7 @@ import {
   type AlertRules,
   type AlertState,
 } from "@/lib/alerts";
-import { maskWebhookUrl, retryableDeliveries, type DeliveryRecord, type RulesConfig } from "@/lib/alert-rules";
+import { retryableDeliveries, webhookConfigured, webhookDisplayTarget, type DeliveryRecord, type RulesConfig } from "@/lib/alert-rules";
 
 const KIND_META: Record<AlertKind, { label: string; color: string; icon: string }> = {
   "new-device":    { label: "New device",     color: "text-emerald-400", icon: "+" },
@@ -46,9 +46,16 @@ interface AlertsPanelProps {
   onTestRule: (ruleId: string) => void;
   onTestWebhook: () => void;
   onRetryDelivery: (record: DeliveryRecord) => void;
+  /** Issue #209: save/clear the webhook URL (OS credential store on desktop). */
+  onSaveWebhookUrl: (url: string | null) => Promise<"keyring" | "local" | "cleared">;
 }
 
-export function AlertsPanel({ open, state, rules, onClose, onRulesChange, onAcknowledge, onClear, ruleConfig, deliveries, onRuleConfigChange, onTestRule, onTestWebhook, onRetryDelivery }: AlertsPanelProps) {
+export function AlertsPanel({ open, state, rules, onClose, onRulesChange, onAcknowledge, onClear, ruleConfig, deliveries, onRuleConfigChange, onTestRule, onTestWebhook, onRetryDelivery, onSaveWebhookUrl }: AlertsPanelProps) {
+  // Issue #209: the webhook URL is write-only in the UI (like the SNMP
+  // community). The draft exists only until Save; a stored URL is shown as
+  // its host, never in full.
+  const [webhookDraft, setWebhookDraft] = useState("");
+  const [webhookNote, setWebhookNote] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -169,8 +176,8 @@ export function AlertsPanel({ open, state, rules, onClose, onRulesChange, onAckn
           </label>
           {/* Notification channels (#171): desktop/toast always available;
               webhook optional, local-first — nothing leaves the device until a
-              URL is set. Credential note: stored in this app's local storage
-              and redacted in history/logs (see README). */}
+              URL is set. Credential note (#209): on desktop the URL lives in the OS
+              credential store; the field is write-only (see README). */}
           <div className="mt-3 rounded-md border border-border bg-background p-2.5 text-xs">
             <h4 className="font-medium uppercase tracking-wide text-muted-foreground">Notification channels</h4>
             <p className="mt-1 text-muted-foreground">Desktop notification (app) · in-app toast (browser) — always on.</p>
@@ -185,17 +192,55 @@ export function AlertsPanel({ open, state, rules, onClose, onRulesChange, onAckn
             </label>
             <div className="mt-1.5 flex items-center gap-1.5">
               <input
-                type="text"
+                type="password"
+                autoComplete="off"
                 className="min-w-0 flex-1 rounded border border-border bg-card px-2 py-1 font-mono text-[11px]"
-                placeholder="https://hooks.example/abc?token=…"
-                value={ruleConfig.channels.webhookUrl ?? ""}
-                onChange={(e) => onRuleConfigChange({ ...ruleConfig, channels: { ...ruleConfig.channels, webhookUrl: e.target.value.trim() || undefined } })}
+                placeholder={webhookConfigured(ruleConfig.channels)
+                  ? `Stored for ${webhookDisplayTarget(ruleConfig.channels)} — paste a new URL to replace it`
+                  : "Paste webhook URL, then Save"}
+                value={webhookDraft}
+                onChange={(e) => setWebhookDraft(e.target.value)}
                 aria-label="Webhook URL"
               />
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={webhookDraft.trim() === ""}
+                onClick={() => {
+                  const url = webhookDraft.trim();
+                  if (!url) return;
+                  void onSaveWebhookUrl(url).then((where) => {
+                    setWebhookDraft("");
+                    setWebhookNote(where === "keyring"
+                      ? "Saved to your operating system's credential store."
+                      : "Credential store unavailable here — saved in this app's local storage instead.");
+                  });
+                }}
+              >
+                Save
+              </Button>
+              {webhookConfigured(ruleConfig.channels) && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    void onSaveWebhookUrl(null).then(() => {
+                      setWebhookDraft("");
+                      setWebhookNote("Webhook URL removed.");
+                    });
+                  }}
+                >
+                  Clear
+                </Button>
+              )}
               <Button variant="outline" size="sm" onClick={onTestWebhook}>Test</Button>
             </div>
             <p className="mt-1 text-muted-foreground">
-              Stored locally on this device only; secrets are redacted in history and logs ({maskWebhookUrl(ruleConfig.channels.webhookUrl)}).
+              {webhookNote ?? (ruleConfig.channels.webhookUrlInKeyring
+                ? `Stored in your operating system's credential store (${webhookDisplayTarget(ruleConfig.channels)}); the full URL is never shown, logged, or kept in local storage.`
+                : webhookConfigured(ruleConfig.channels)
+                  ? "Currently in this app's local storage (browser demo or credential store unavailable); secrets are redacted in history and logs."
+                  : "On desktop the URL is stored in your operating system's credential store, not in local storage. Nothing is sent anywhere until you enable the channel.")}
             </p>
           </div>
           {deliveries.length > 0 && (
