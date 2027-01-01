@@ -296,26 +296,61 @@ export interface RulesConfig {
 
 /** Issue #171 notification channels. Desktop/toast need no configuration;
  * the webhook is generic JSON POST to a user-configured URL (local-first:
- * nothing leaves this device until a URL is explicitly set). Credentials are
- * stored in local storage — see README "Alert rules, channels and diff reports (#171)" for
+ * nothing leaves this device until a URL is explicitly set). On desktop the URL is stored in the OS
+ * credential store (#209); local storage is only a fallback — see README "Alert rules, channels and diff reports (#171)" for
  * the security note; every UI/log surface uses maskWebhookUrl(). */
 export interface ChannelConfig {
   webhookEnabled: boolean;
+  /** True when the URL lives in the OS credential store (#209, mirrors the
+   * SNMP community #199). Config then carries only this flag + webhookHost;
+   * webhookUrl below is only the pre-migration / browser-demo /
+   * credential-store-unavailable fallback and is stripped on save whenever
+   * this flag is set. */
+  webhookUrlInKeyring?: boolean;
+  /** Display-safe origin (scheme + host) of the stored URL, for the UI. */
+  webhookHost?: string;
   /** May embed a token (e.g. ?token=…); redacted wherever displayed/exported. */
   webhookUrl?: string;
 }
 
 export const DEFAULT_CHANNELS: ChannelConfig = { webhookEnabled: false, webhookUrl: undefined };
 
-/** Display-safe form of a webhook URL: query secrets masked, path kept. */
+/** Display-safe form of a webhook URL. Query secrets are masked and the path
+ * is truncated after its first segment: for common providers (Discord/Slack
+ * style) the secret *is* in the path, so keeping the full path would leak it
+ * into delivery history and logs (#209). */
 export function maskWebhookUrl(url: string | undefined): string {
   if (!url) return "—";
   try {
     const u = new URL(url);
-    return redactSecret(`${u.protocol}//${u.host}${u.pathname}`) + (u.search ? `?${redactSecret(u.search.slice(1))}` : "");
+    const segments = u.pathname.split("/").filter(Boolean);
+    const path = segments.length === 0 ? "" : `/${segments[0]}${segments.length > 1 ? "/…" : ""}`;
+    return redactSecret(`${u.protocol}//${u.host}${path}`) + (u.search ? `?${redactSecret(u.search.slice(1))}` : "");
   } catch {
     return redactSecret(url);
   }
+}
+
+/** Display-safe origin of a webhook URL (scheme + host only), or undefined. */
+export function webhookHostOf(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const u = new URL(url);
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What the UI/history may show for the configured webhook target. */
+export function webhookDisplayTarget(channels: ChannelConfig): string {
+  if (channels.webhookUrlInKeyring) return channels.webhookHost ?? "stored webhook";
+  return maskWebhookUrl(channels.webhookUrl);
+}
+
+/** True when a webhook URL is configured, wherever it is stored. */
+export function webhookConfigured(channels: ChannelConfig): boolean {
+  return channels.webhookUrlInKeyring === true || (channels.webhookUrl?.trim() ?? "") !== "";
 }
 
 /** Deterministic JSON payload for one firing; contains no secrets. */
@@ -354,13 +389,25 @@ function sanitizeRule(raw: unknown): AlertRule | null {
   };
 }
 
-export function loadRulesConfig(): RulesConfig {
-function sanitizeChannels(raw: unknown): ChannelConfig {
+/** Sanitise persisted channel config. A keyring-stored URL (#209) counts as
+ * configured even though no URL is present here — otherwise enabling would
+ * silently reset on every load — and any plaintext copy alongside the flag
+ * is dropped so a migrated secret can never linger in local storage. */
+export function sanitizeChannels(raw: unknown): ChannelConfig {
   if (!raw || typeof raw !== "object") return DEFAULT_CHANNELS;
   const c = raw as Record<string, unknown>;
-  const url = typeof c.webhookUrl === "string" && c.webhookUrl.trim() !== "" ? c.webhookUrl.trim() : undefined;
-  return { webhookEnabled: c.webhookEnabled === true && url !== undefined, webhookUrl: url };
+  const inKeyring = c.webhookUrlInKeyring === true;
+  const url = !inKeyring && typeof c.webhookUrl === "string" && c.webhookUrl.trim() !== "" ? c.webhookUrl.trim() : undefined;
+  const host = inKeyring && typeof c.webhookHost === "string" && c.webhookHost.trim() !== "" ? c.webhookHost.trim() : undefined;
+  return {
+    webhookEnabled: c.webhookEnabled === true && (url !== undefined || inKeyring),
+    webhookUrl: url,
+    webhookUrlInKeyring: inKeyring ? true : undefined,
+    webhookHost: host,
+  };
 }
+
+export function loadRulesConfig(): RulesConfig {
 
   const defaults: RulesConfig = { rules: DEFAULT_RULES, quietHours: DEFAULT_QUIET_HOURS, channels: DEFAULT_CHANNELS };
   if (typeof window === "undefined") return defaults;
@@ -382,7 +429,12 @@ function sanitizeChannels(raw: unknown): ChannelConfig {
 export function saveRulesConfig(cfg: RulesConfig): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(RULES_KEY, JSON.stringify(cfg));
+    // Defence in depth (#209): never persist a plaintext URL next to the
+    // keyring flag, whatever the caller assembled.
+    const persisted: RulesConfig = cfg.channels.webhookUrlInKeyring
+      ? { ...cfg, channels: { ...cfg.channels, webhookUrl: undefined } }
+      : cfg;
+    window.localStorage.setItem(RULES_KEY, JSON.stringify(persisted));
   } catch {
     // storage unavailable — best effort (#124 pattern).
   }

@@ -179,17 +179,102 @@ where
     })
 }
 
+// ---- OS credential store for the webhook URL (#209) ------------------------
+//
+// Mirrors the SNMP community pattern (#199): the full URL — which may embed
+// a secret in its path or query — lives in the OS credential store under the
+// same service name, a different account. The renderer keeps only a
+// reference flag + display host; delivery reads the URL here in Rust, so it
+// never crosses IPC back into the webview.
+
+pub const WEBHOOK_KEYRING_ACCOUNT: &str = "webhook-url";
+
+/// Real OS store: macOS Keychain, Windows Credential Manager, Linux Secret
+/// Service (D-Bus). A missing/unavailable store surfaces as Err so callers
+/// can fall back deliberately instead of crashing.
+pub struct OsWebhookSecretBackend;
+
+impl OsWebhookSecretBackend {
+    fn entry(&self) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(crate::snmp::KEYRING_SERVICE, WEBHOOK_KEYRING_ACCOUNT)
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl crate::snmp::SecretBackend for OsWebhookSecretBackend {
+    fn read(&self) -> Option<String> {
+        self.entry().ok()?.get_password().ok()
+    }
+
+    fn write(&self, secret: &str) -> Result<(), String> {
+        self.entry()?
+            .set_password(secret)
+            .map_err(|e| e.to_string())
+    }
+
+    fn delete(&self) -> Result<(), String> {
+        self.entry()?
+            .delete_credential()
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Store or clear the webhook URL. Returns true when a URL is now stored.
+/// An invalid URL is rejected before anything is written; clearing is
+/// best-effort (an absent entry is not an error, mirroring #199).
+pub fn place_webhook_url(
+    backend: &dyn crate::snmp::SecretBackend,
+    url: Option<&str>,
+) -> Result<bool, String> {
+    match url {
+        Some(raw) if !raw.trim().is_empty() => {
+            let raw = raw.trim();
+            if parse_webhook_url(raw).is_none() {
+                return Err("invalid webhook url".to_string());
+            }
+            backend.write(raw)?;
+            Ok(true)
+        }
+        _ => {
+            let _ = backend.delete();
+            Ok(false)
+        }
+    }
+}
+
+/// Save/clear the webhook URL in the OS credential store (#209).
+#[tauri::command]
+pub fn webhook_url_save(url: Option<String>) -> Result<bool, String> {
+    place_webhook_url(&OsWebhookSecretBackend, url.as_deref())
+}
+
+/// POST `payload` to the webhook URL held in the OS credential store (#209).
+#[tauri::command]
+pub async fn notify_webhook_stored(payload: String) -> Result<WebhookResult, String> {
+    use crate::snmp::SecretBackend as _;
+    let url = OsWebhookSecretBackend
+        .read()
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| "no webhook URL stored in the OS credential store".to_string())?;
+    deliver_webhook(&url, &payload).await
+}
+
 /// POST `payload` (validated JSON) to the webhook URL. Returns the HTTP status
 /// code; ok = 2xx. Errors are redacted — never include the raw URL or payload.
+/// Kept for the local-storage fallback path (browser demo / store unavailable).
 #[tauri::command]
 pub async fn notify_webhook(url: String, payload: String) -> Result<WebhookResult, String> {
+    deliver_webhook(&url, &payload).await
+}
+
+async fn deliver_webhook(url: &str, payload: &str) -> Result<WebhookResult, String> {
     if payload.len() > MAX_WEBHOOK_PAYLOAD_BYTES {
         return Err("webhook payload exceeded the 256 KiB limit".to_string());
     }
     let (https, host, port, path) =
-        parse_webhook_url(&url).ok_or_else(|| "invalid webhook url".to_string())?;
+        parse_webhook_url(url).ok_or_else(|| "invalid webhook url".to_string())?;
     let host_header = webhook_host_header(&host, port, https);
-    serde_json::from_str::<serde_json::Value>(&payload)
+    serde_json::from_str::<serde_json::Value>(payload)
         .map_err(|_| "webhook payload must be valid JSON".to_string())?;
 
     let mut addrs = tokio::net::lookup_host((host.as_str(), port))
@@ -242,9 +327,9 @@ pub async fn notify_webhook(url: String, payload: String) -> Result<WebhookResul
         .await
         .map_err(|_| "TLS handshake timed out".to_string())?
         .map_err(|e| format!("TLS handshake failed: {}", redact_secrets(&e.to_string())))?;
-        return post_json(tls, &host_header, &path, &payload).await;
+        return post_json(tls, &host_header, &path, payload).await;
     }
-    post_json(stream, &host_header, &path, &payload).await
+    post_json(stream, &host_header, &path, payload).await
 }
 
 #[cfg(test)]
@@ -400,5 +485,66 @@ mod tests {
         // The command maps parse failure to a fixed message; verify the parser
         // itself never succeeds on garbage (no url text survives).
         assert!(parse_webhook_url("garbage").is_none());
+    }
+
+    // ---- #209 credential-store placement (fake backend, no real OS store) --
+
+    struct FakeStore {
+        value: std::cell::RefCell<Option<String>>,
+        available: bool,
+    }
+
+    impl crate::snmp::SecretBackend for FakeStore {
+        fn read(&self) -> Option<String> {
+            self.value.borrow().clone()
+        }
+        fn write(&self, secret: &str) -> Result<(), String> {
+            if !self.available {
+                return Err("store unavailable".to_string());
+            }
+            *self.value.borrow_mut() = Some(secret.to_string());
+            Ok(())
+        }
+        fn delete(&self) -> Result<(), String> {
+            if !self.available {
+                return Err("store unavailable".to_string());
+            }
+            *self.value.borrow_mut() = None;
+            Ok(())
+        }
+    }
+
+    fn fake_store(available: bool) -> FakeStore {
+        FakeStore { value: std::cell::RefCell::new(None), available }
+    }
+
+    #[test]
+    fn place_webhook_url_stores_valid_url_and_clear_removes_it() {
+        use crate::snmp::SecretBackend as _;
+        let store = fake_store(true);
+        let stored = place_webhook_url(&store, Some("https://hooks.example.com/services/abc"))
+            .expect("valid URL stores");
+        assert!(stored);
+        assert_eq!(store.read().as_deref(), Some("https://hooks.example.com/services/abc"));
+        let stored = place_webhook_url(&store, None).expect("clear succeeds");
+        assert!(!stored);
+        assert_eq!(store.read(), None);
+        // Clearing again (nothing stored) is not an error.
+        assert!(!place_webhook_url(&store, Some("  ")).expect("empty clears"));
+    }
+
+    #[test]
+    fn place_webhook_url_rejects_invalid_url_without_storing() {
+        use crate::snmp::SecretBackend as _;
+        let store = fake_store(true);
+        let error = place_webhook_url(&store, Some("not a url")).expect_err("invalid rejected");
+        assert_eq!(error, "invalid webhook url");
+        assert_eq!(store.read(), None);
+    }
+
+    #[test]
+    fn place_webhook_url_surfaces_unavailable_store_for_fallback() {
+        let store = fake_store(false);
+        assert!(place_webhook_url(&store, Some("https://hooks.example.com/abc")).is_err());
     }
 }
