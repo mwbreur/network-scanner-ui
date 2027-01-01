@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/mwbreur/network-scanner-ui/releases/latest"><strong>Download the desktop app</strong></a> ·
   <a href="https://mwbreur.github.io/network-scanner-ui/">Try the browser demo</a> ·
   <a href="https://github.com/mwbreur/network-scanner-ui/issues">Report a bug or request a feature</a>
 </p>
@@ -26,6 +27,29 @@ Network Scanner scans networks you are authorised to assess and turns the result
 - **Monitoring:** alerts for new devices, offline devices, service changes and expiring TLS certificates.
 - **Automation:** reusable scan profiles and optional in-app recurring schedules.
 - **Export:** CSV, JSON and self-contained HTML reports; scan profiles can be imported/exported as JSON.
+
+## Download
+
+Installers for each release are on the
+[GitHub Releases page](https://github.com/mwbreur/network-scanner-ui/releases/latest):
+Windows and Linux bundles are built for every `v*` tag, and a macOS `.dmg`
+is built best-effort (a release can occasionally ship without it). Pick the
+asset for your platform from the latest release — no Node, Rust or build
+tools needed.
+
+Two things to expect:
+
+- **Builds are currently unsigned** (no code-signing/notarization yet), so
+  Windows SmartScreen and macOS Gatekeeper will warn on first launch. That
+  warning is expected for now; only continue if you downloaded from this
+  repo's Releases page.
+- Each release includes a `SHA256SUMS.txt` manifest. Verify your download
+  against it (`sha256sum -c SHA256SUMS.txt` on Linux/macOS,
+  `Get-FileHash` on Windows) if you want to confirm the file is untampered.
+
+Prefer containers or scheduled scans? See
+[Headless scans (cron / Docker)](#headless-scans-cron--docker). Building
+from source is covered under [Running locally](#running-locally).
 
 ## Demo
 
@@ -150,7 +174,7 @@ The desktop scanning path does not require a cloud service. Reverse lookups use 
 ### Install dependencies
 
 ```bash
-npm install
+npm ci
 ```
 
 ### Run the desktop app in development
