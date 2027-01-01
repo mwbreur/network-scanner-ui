@@ -213,9 +213,7 @@ impl crate::snmp::SecretBackend for OsWebhookSecretBackend {
     }
 
     fn delete(&self) -> Result<(), String> {
-        self.entry()?
-            .delete_credential()
-            .map_err(|e| e.to_string())
+        self.entry()?.delete_credential().map_err(|e| e.to_string())
     }
 }
 
@@ -515,7 +513,10 @@ mod tests {
     }
 
     fn fake_store(available: bool) -> FakeStore {
-        FakeStore { value: std::cell::RefCell::new(None), available }
+        FakeStore {
+            value: std::cell::RefCell::new(None),
+            available,
+        }
     }
 
     #[test]
@@ -525,7 +526,10 @@ mod tests {
         let stored = place_webhook_url(&store, Some("https://hooks.example.com/services/abc"))
             .expect("valid URL stores");
         assert!(stored);
-        assert_eq!(store.read().as_deref(), Some("https://hooks.example.com/services/abc"));
+        assert_eq!(
+            store.read().as_deref(),
+            Some("https://hooks.example.com/services/abc")
+        );
         let stored = place_webhook_url(&store, None).expect("clear succeeds");
         assert!(!stored);
         assert_eq!(store.read(), None);
