@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- feat(snmp) #199 — the SNMPv2c community string is stored in the OS credential store instead of plaintext app storage, with hardened persistence. (#199, PR #204, PR #205)
+
+### Fixed
+- fix(snmp) — the UDP socket is bound by the target's address family, so IPv6 SNMP targets no longer fail against an IPv4-bound socket. (PR #203)
+- fix(snmp) — `allow(dead_code)` on `PduKind::GetNext` so the strict clippy gate passes. (PR #202)
+- fix — hardened network parsers and persistence, and stabilised the macOS CI lane. (PR #187)
+
+### Changed
+- docs — added `SECURITY.md` and `CONTRIBUTING.md` guides. (PR #196)
+- docs — README declares the actual Node.js minimum required by Vite 8 (`^20.19.0` or `>=22.12.0`). (PR #189)
+- ci(deps) — bumped GitHub Actions: docker/login-action 3.7.0 → 4.8.0 (#185), docker/setup-buildx-action 3.12.0 → 4.4.1 (#181), actions/deploy-pages 4.0.5 → 5.0.1 (#184), actions/configure-pages 5.0.0 → 6.0.0 (#183), actions/setup-node 4.4.0 → 7.2.0 (#182).
+
 ## [0.1.7] - 2026-12-22
 
 - feat(inventory) #170 — administration-grade device table alongside the host cards: dense sortable view with configurable columns (IP, hostname, alias, MAC, vendor, type, OS/fingerprint, ports, latency, first/last seen, status, subnet, discovery source), cross-field search plus AND/OR filters, saved views persisted locally and exportable, bulk selection actions (tag, type, export, rescan, acknowledge), keyboard-accessible details pane. Filter composition and migration covered by tests. (#170, PR #176)
