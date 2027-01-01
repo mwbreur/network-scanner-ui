@@ -2,7 +2,7 @@
 // persistence, acknowledge/clear actions and opt-in desktop notifications so
 // App.tsx stays focused on the scan lifecycle.
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   evaluateScan,
   acknowledgeAlerts,
@@ -25,14 +25,16 @@ import {
   recordAttempt,
   retryableDeliveries,
   buildWebhookPayload,
-  maskWebhookUrl,
+  webhookConfigured,
+  webhookDisplayTarget,
+  webhookHostOf,
   type RulesConfig,
   type DeliveryRecord,
   type AlertRule,
   type RuleFiring,
 } from "@/lib/alert-rules";
 import { sendNotification } from "@/lib/notifications";
-import { notifyWebhook } from "@/lib/backend";
+import { isTauri, notifyWebhook, notifyWebhookStored, saveWebhookUrlSecret } from "@/lib/backend";
 import type { HostInfo } from "@/types";
 
 export function useAlerts() {
@@ -58,6 +60,79 @@ export function useAlerts() {
     saveRulesConfig(cfg);
   }, []);
 
+  // Issue #209 migration: a webhook URL saved by an older version sits in
+  // local storage in plaintext. On desktop, move it into the OS credential
+  // store once, then persist only the reference flag + display host (which
+  // also rewrites local storage without the secret). If the store is
+  // unavailable, keep the existing fallback untouched — webhooks keep
+  // working, and the panel says where the URL lives.
+  const webhookMigrationTriedRef = useRef(false);
+  useEffect(() => {
+    if (webhookMigrationTriedRef.current || !isTauri) return;
+    webhookMigrationTriedRef.current = true;
+    const ch = ruleConfigRef.current.channels;
+    const legacyUrl = ch.webhookUrl;
+    if (!legacyUrl || ch.webhookUrlInKeyring) return;
+    void saveWebhookUrlSecret(legacyUrl)
+      .then(() => {
+        const current = ruleConfigRef.current;
+        // Only rewrite if the user hasn't changed the URL meanwhile.
+        if (current.channels.webhookUrl !== legacyUrl) return;
+        updateRuleConfig({
+          ...current,
+          channels: {
+            webhookEnabled: current.channels.webhookEnabled,
+            webhookUrl: undefined,
+            webhookUrlInKeyring: true,
+            webhookHost: webhookHostOf(legacyUrl),
+          },
+        });
+      })
+      .catch(() => {
+        // Credential store unavailable: deliberate local-storage fallback.
+      });
+  }, [updateRuleConfig]);
+
+  /** Save/clear the webhook URL (#209). Desktop: OS credential store, with
+   * only the reference kept in config. If the store rejects (unavailable,
+   * invalid URL) or this is the browser demo, fall back to the previous
+   * local-storage behaviour so a configured webhook is never silently lost.
+   * Returns where the URL ended up, for the panel's status note. */
+  const setWebhookUrl = useCallback(async (url: string | null): Promise<"keyring" | "local" | "cleared"> => {
+    const current = ruleConfigRef.current;
+    if (url === null) {
+      if (isTauri) {
+        try { await saveWebhookUrlSecret(null); } catch { /* nothing stored / store gone: clearing config still applies */ }
+      }
+      updateRuleConfig({ ...current, channels: { webhookEnabled: false, webhookUrl: undefined, webhookUrlInKeyring: undefined, webhookHost: undefined } });
+      return "cleared";
+    }
+    if (isTauri) {
+      try {
+        await saveWebhookUrlSecret(url);
+        const latest = ruleConfigRef.current;
+        updateRuleConfig({
+          ...latest,
+          channels: {
+            webhookEnabled: latest.channels.webhookEnabled,
+            webhookUrl: undefined,
+            webhookUrlInKeyring: true,
+            webhookHost: webhookHostOf(url),
+          },
+        });
+        return "keyring";
+      } catch {
+        // fall through to local-storage fallback below
+      }
+    }
+    const latest = ruleConfigRef.current;
+    updateRuleConfig({
+      ...latest,
+      channels: { webhookEnabled: latest.channels.webhookEnabled, webhookUrl: url, webhookUrlInKeyring: undefined, webhookHost: undefined },
+    });
+    return "local";
+  }, [updateRuleConfig]);
+
   const dispatchFiring = useCallback(async (firing: RuleFiring) => {
     const severity = firing.severity === "critical" ? "critical" : firing.severity === "warning" ? "warning" : "info";
     // Desktop notifier when available, in-app toast otherwise (#171).
@@ -70,18 +145,20 @@ export function useAlerts() {
     // Issue #171 webhook channel: generic JSON POST when the user configured a
     // URL. Failures land in the delivery history (redacted target, retryable).
     const ch = ruleConfigRef.current.channels;
-    if (ch.webhookEnabled && ch.webhookUrl) {
+    if (ch.webhookEnabled && webhookConfigured(ch)) {
       let ok = false;
       let error: string | undefined;
       try {
-        const r = await notifyWebhook(ch.webhookUrl, buildWebhookPayload(firing));
+        const r = ch.webhookUrlInKeyring
+          ? await notifyWebhookStored(buildWebhookPayload(firing))
+          : await notifyWebhook(ch.webhookUrl ?? "", buildWebhookPayload(firing));
         ok = r.ok;
         if (!ok) error = `webhook returned HTTP ${r.status}`;
       } catch (e) {
         error = e instanceof Error ? e.message : "webhook delivery failed";
       }
       setDeliveries((prev) => {
-        const next = recordAttempt(prev, firing, "webhook", maskWebhookUrl(ch.webhookUrl), { ok, error }, Date.now());
+        const next = recordAttempt(prev, firing, "webhook", webhookDisplayTarget(ch), { ok, error }, Date.now());
         saveDeliveryLog(next);
         return next;
       });
@@ -114,7 +191,7 @@ export function useAlerts() {
    * Fixed dedup key so repeated tests update one history record, never spam. */
   const testWebhook = useCallback(async () => {
     const ch = ruleConfigRef.current.channels;
-    if (!ch.webhookEnabled || !ch.webhookUrl) {
+    if (!ch.webhookEnabled || !webhookConfigured(ch)) {
       await sendNotification("Alert test suppressed", "No webhook configured — set a URL and enable the channel first.", "info");
       return;
     }
@@ -130,14 +207,16 @@ export function useAlerts() {
     let ok = false;
     let error: string | undefined;
     try {
-      const r = await notifyWebhook(ch.webhookUrl, buildWebhookPayload(firing));
+      const r = ch.webhookUrlInKeyring
+        ? await notifyWebhookStored(buildWebhookPayload(firing))
+        : await notifyWebhook(ch.webhookUrl ?? "", buildWebhookPayload(firing));
       ok = r.ok;
       if (!ok) error = `webhook returned HTTP ${r.status}`;
     } catch (e) {
       error = e instanceof Error ? e.message : "webhook delivery failed";
     }
     setDeliveries((prev) => {
-      const next = recordAttempt(prev, firing, "webhook", maskWebhookUrl(ch.webhookUrl), { ok, error }, Date.now());
+      const next = recordAttempt(prev, firing, "webhook", webhookDisplayTarget(ch), { ok, error }, Date.now());
       saveDeliveryLog(next);
       return next;
     });
@@ -223,6 +302,6 @@ export function useAlerts() {
     unackedCount: alertState.events.filter(e => !e.acked).length,
     ruleConfig, updateRuleConfig,
     deliveries, retryable: retryableDeliveries(deliveries),
-    testRule, testWebhook, retryDelivery,
+    testRule, testWebhook, retryDelivery, setWebhookUrl,
   };
 }

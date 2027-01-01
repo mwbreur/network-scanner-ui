@@ -774,6 +774,7 @@ function App() {
           if (rule) void alerts.testRule(rule);
         }}
         onTestWebhook={() => void alerts.testWebhook()}
+        onSaveWebhookUrl={alerts.setWebhookUrl}
         onRetryDelivery={(record) => void alerts.retryDelivery(record)}
       />
 

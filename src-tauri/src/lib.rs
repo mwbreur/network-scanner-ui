@@ -2149,7 +2149,11 @@ pub fn run() {
             snmp_save_settings,
             snmp_query,
             // Issue #171: alert webhook delivery (JSON POST, secrets redacted).
-            webhook::notify_webhook
+            // Issue #209: URL in the OS credential store (webhook_url_save +
+            // notify_webhook_stored); notify_webhook remains the fallback path.
+            webhook::notify_webhook,
+            webhook::webhook_url_save,
+            webhook::notify_webhook_stored
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
