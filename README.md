@@ -287,6 +287,10 @@ The macOS interface-walk SIGSEGV (tracked under #140) is resolved: production re
 bounded by declared sa_len, and the live-walk tests are opt-in via NSUI_LIVE_IFDISCOVER=1
 because some runners deliver malformed interface chains.
 
+## Support
+
+Network Scanner is a hobby project and free to use. If you enjoy it and would like to chip in towards development time and hosting, you can [donate via PayPal](https://paypal.me/MichielBreur) — entirely optional, and much appreciated.
+
 ## License
 
 This project is released under the MIT License — see [LICENSE](LICENSE). You may use,
