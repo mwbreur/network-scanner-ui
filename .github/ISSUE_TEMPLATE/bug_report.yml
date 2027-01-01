@@ -1,0 +1,31 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include real credentials, target lists, or sensitive
+        network/device data. For security-sensitive findings, follow
+        SECURITY.md instead of opening a public issue.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead. Steps to reproduce help most.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version and install method
+      description: e.g. v0.1.7 Windows installer, Docker image, or built from source (commit)
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: e.g. Windows 11, Ubuntu 24.04, macOS 15 (Apple Silicon)
+    validations:
+      required: true
