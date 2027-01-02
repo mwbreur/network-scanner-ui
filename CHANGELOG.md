@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- feat(alerts) #209 — the webhook URL is stored in the OS credential store instead of plaintext local storage (mirroring the SNMP community #199), with automatic migration of existing URLs, a write-only settings field, and delivery that never exposes the URL to the renderer. Local storage remains only as a labelled fallback (browser demo / no credential store available).
+- feat(snmp) #199 — the SNMPv2c community string is stored in the OS credential store instead of plaintext app storage, with hardened persistence. (#199, PR #204, PR #205)
+- docs — README Download section, issue/PR templates, and `npm ci` in the
+  README install steps (#207); screenshot capture pack and README
+  placement prepared for #208 (#210); PayPal donation link (#213).
+- docs — `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1) and an
+  issue-template config linking private security reporting; CONTRIBUTING
+  now describes the branch/PR flow, where to ask questions, and the
+  spare-time review pace. README Download notes that `v0.1.7` predates
+  the credential-store changes above (release tracked in #217).
+
 ### Fixed
 - SECURITY.md credential-storage section updated for the shipped OS
   credential store (SNMP community #199, webhook URL #209) — it still
@@ -13,13 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   structure now lists `advanced.rs`, `snmp.rs`, `webhook.rs`, `mdns.rs`
   and `ssdp.rs`. Dependabot now also covers npm and Cargo dependencies
   (grouped minor/patch, weekly); previously only workflow actions were
-  watched.
-
-### Added
-- feat(alerts) #209 — the webhook URL is stored in the OS credential store instead of plaintext local storage (mirroring the SNMP community #199), with automatic migration of existing URLs, a write-only settings field, and delivery that never exposes the URL to the renderer. Local storage remains only as a labelled fallback (browser demo / no credential store available).
-- feat(snmp) #199 — the SNMPv2c community string is stored in the OS credential store instead of plaintext app storage, with hardened persistence. (#199, PR #204, PR #205)
-
-### Fixed
+  watched. (#216)
 - fix(snmp) — the UDP socket is bound by the target's address family, so IPv6 SNMP targets no longer fail against an IPv4-bound socket. (PR #203)
 - fix(snmp) — `allow(dead_code)` on `PduKind::GetNext` so the strict clippy gate passes. (PR #202)
 - fix — hardened network parsers and persistence, and stabilised the macOS CI lane. (PR #187)

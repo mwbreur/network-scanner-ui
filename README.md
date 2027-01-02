@@ -58,6 +58,11 @@ Two things to expect:
   against it (`sha256sum -c SHA256SUMS.txt` on Linux/macOS,
   `Get-FileHash` on Windows) if you want to confirm the file is untampered.
 
+Note: the latest published release is `v0.1.7`. The OS credential-store
+changes for the SNMP community and alert webhook URL described below are
+on `main` but not in `v0.1.7` yet; cutting `v0.1.8` is tracked in
+issue #217.
+
 Prefer containers or scheduled scans? See
 [Headless scans (cron / Docker)](#headless-scans-cron--docker). Building
 from source is covered under [Running locally](#running-locally).
@@ -265,7 +270,7 @@ Other practical boundaries:
 
 ## Contributing
 
-Bug reports, reproducible findings and focused pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites and development checks. For security-sensitive reports, do not post exploit details or sensitive network/device data publicly; follow [SECURITY.md](SECURITY.md) for private reporting guidance.
+Bug reports, reproducible findings and focused pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites and development checks, and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community standards. For security-sensitive reports, do not post exploit details or sensitive network/device data publicly; follow [SECURITY.md](SECURITY.md) for private reporting guidance.
 
 Before submitting a change, run:
 
