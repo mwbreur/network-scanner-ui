@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- SECURITY.md credential-storage section updated for the shipped OS
+  credential store (SNMP community #199, webhook URL #209) — it still
+  described the pre-#199 plaintext-file storage as current. README project
+  structure now lists `advanced.rs`, `snmp.rs`, `webhook.rs`, `mdns.rs`
+  and `ssdp.rs`. Dependabot now also covers npm and Cargo dependencies
+  (grouped minor/patch, weekly); previously only workflow actions were
+  watched.
+
 ### Added
 - feat(alerts) #209 — the webhook URL is stored in the OS credential store instead of plaintext local storage (mirroring the SNMP community #199), with automatic migration of existing URLs, a write-only settings field, and delivery that never exposes the URL to the renderer. Local storage remains only as a labelled fallback (browser demo / no credential store available).
 - feat(snmp) #199 — the SNMPv2c community string is stored in the OS credential store instead of plaintext app storage, with hardened persistence. (#199, PR #204, PR #205)

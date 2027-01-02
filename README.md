@@ -233,6 +233,10 @@ src-tauri/
   src/profiles.rs          Profile validation and target expansion
   src/snapshots.rs         Snapshot persistence, retention and timelines
   src/fingerprint.rs       Device fingerprinting
+  src/advanced.rs          Advanced Scan validation (timeouts, concurrency, UDP probes)
+  src/snmp.rs              Read-only SNMP inventory + credential-store community
+  src/webhook.rs           Alert webhook delivery (credential-store URL)
+  src/mdns.rs / ssdp.rs    Passive multicast discovery listeners
   src/tls.rs               TLS certificate inspection
   capabilities/            Tauri permissions
   icons/                   Application icons
