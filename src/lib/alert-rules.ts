@@ -366,6 +366,81 @@ export function buildWebhookPayload(firing: Pick<RuleFiring, "key" | "ruleId" | 
     timestamp: new Date(firing.timestamp).toISOString(),
   };
 }
+// ---- channel-scoped retry (issue #214) ----
+
+/** Senders injected by the hook so retry routing stays pure and testable. */
+export interface RetrySenders {
+  sendApp: (firing: RuleFiring) => Promise<"desktop" | "toast">;
+  sendWebhook: (firing: RuleFiring) => Promise<{ ok: boolean; error?: string }>;
+}
+
+export type RetryOutcome =
+  | { kind: "app"; channel: "desktop" | "toast"; firing: RuleFiring }
+  | { kind: "webhook"; firing: RuleFiring; ok: boolean; error?: string }
+  | { kind: "not-retryable"; reason: string };
+
+/**
+ * Retry exactly the channel a delivery record belongs to (issue #214).
+ * The original firing key is preserved so recordAttempt updates the same
+ * history record. A webhook that was disabled or removed since the failure
+ * is reported as not-retryable — no other channel is sent instead, and the
+ * record's attempt count is left untouched so it can be retried if the
+ * webhook is configured again.
+ */
+export async function retryDeliveryChannel(
+  record: DeliveryRecord,
+  channels: ChannelConfig,
+  senders: RetrySenders,
+  nowMs: number,
+): Promise<RetryOutcome> {
+  if (record.attempts >= MAX_DELIVERY_ATTEMPTS) {
+    return { kind: "not-retryable", reason: `attempt limit (${MAX_DELIVERY_ATTEMPTS}) already reached` };
+  }
+  // Dedup keys are rule|kind|ip[|bucket] (see dedupKey), so the firing can
+  // be reconstructed from the key alone — the record target is a redacted
+  // display string and must not be parsed for the ip.
+  const parts = record.firingKey.split("|");
+  const kind = parts[1] === "tls-expiry" || parts[1] === "missed-scans" ? parts[1] : "scope";
+  const firing: RuleFiring = {
+    key: record.firingKey,
+    ruleId: parts[0] ?? "",
+    severity: "warning",
+    ip: parts[2] ?? "",
+    kind,
+    message: `Retry of delivery ${record.firingKey}`,
+    timestamp: nowMs,
+  };
+  if (record.channel === "webhook") {
+    if (!channels.webhookEnabled || !webhookConfigured(channels)) {
+      return { kind: "not-retryable", reason: "webhook channel is no longer configured or is disabled" };
+    }
+    const r = await senders.sendWebhook(firing);
+    return { kind: "webhook", firing, ok: r.ok, error: r.error };
+  }
+  const channel = await senders.sendApp(firing);
+  return { kind: "app", channel, firing };
+}
+
+// ---- serialized credential-store writes (issue #215) ----
+
+/**
+ * A tiny FIFO queue for async operations that must not overlap. Each
+ * enqueued operation runs only after the previous one settled, in enqueue
+ * order, so the last action enqueued is the last one applied. A failed
+ * operation rejects its own promise but never blocks the queue.
+ */
+export function createSerialQueue(): <T>(op: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return function enqueue<T>(op: () => Promise<T>): Promise<T> {
+    const run = tail.then(() => op());
+    tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+}
+
 const RULES_KEY = "nsr-alert-rule-config";
 
 function sanitizeRule(raw: unknown): AlertRule | null {

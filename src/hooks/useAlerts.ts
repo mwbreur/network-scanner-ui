@@ -25,17 +25,26 @@ import {
   recordAttempt,
   retryableDeliveries,
   buildWebhookPayload,
+  retryDeliveryChannel,
+  createSerialQueue,
   webhookConfigured,
   webhookDisplayTarget,
   webhookHostOf,
   type RulesConfig,
+  type ChannelConfig,
   type DeliveryRecord,
   type AlertRule,
   type RuleFiring,
 } from "@/lib/alert-rules";
-import { sendNotification } from "@/lib/notifications";
+import { sendNotification, toastStore } from "@/lib/notifications";
 import { isTauri, notifyWebhook, notifyWebhookStored, saveWebhookUrlSecret } from "@/lib/backend";
 import type { HostInfo } from "@/types";
+
+// Issue #215: every webhook credential-store write (legacy migration, user
+// save, user clear) goes through one FIFO queue, so a slow migration write
+// can never land after — and overwrite — a newer user save/clear. Module
+// scope so it is shared even if the hook remounts.
+const enqueueWebhookSecretWrite = createSerialQueue();
 
 export function useAlerts() {
   const [alertsOpen, setAlertsOpen] = useState(false);
@@ -73,7 +82,7 @@ export function useAlerts() {
     const ch = ruleConfigRef.current.channels;
     const legacyUrl = ch.webhookUrl;
     if (!legacyUrl || ch.webhookUrlInKeyring) return;
-    void saveWebhookUrlSecret(legacyUrl)
+    void enqueueWebhookSecretWrite(() => saveWebhookUrlSecret(legacyUrl))
       .then(() => {
         const current = ruleConfigRef.current;
         // Only rewrite if the user hasn't changed the URL meanwhile.
@@ -99,17 +108,18 @@ export function useAlerts() {
    * local-storage behaviour so a configured webhook is never silently lost.
    * Returns where the URL ended up, for the panel's status note. */
   const setWebhookUrl = useCallback(async (url: string | null): Promise<"keyring" | "local" | "cleared"> => {
-    const current = ruleConfigRef.current;
     if (url === null) {
       if (isTauri) {
-        try { await saveWebhookUrlSecret(null); } catch { /* nothing stored / store gone: clearing config still applies */ }
+        try { await enqueueWebhookSecretWrite(() => saveWebhookUrlSecret(null)); } catch { /* nothing stored / store gone: clearing config still applies */ }
       }
-      updateRuleConfig({ ...current, channels: { webhookEnabled: false, webhookUrl: undefined, webhookUrlInKeyring: undefined, webhookHost: undefined } });
+      // Read the config after the queued write settles, not before, so edits
+      // made while waiting in the queue are not overwritten.
+      updateRuleConfig({ ...ruleConfigRef.current, channels: { webhookEnabled: false, webhookUrl: undefined, webhookUrlInKeyring: undefined, webhookHost: undefined } });
       return "cleared";
     }
     if (isTauri) {
       try {
-        await saveWebhookUrlSecret(url);
+        await enqueueWebhookSecretWrite(() => saveWebhookUrlSecret(url));
         const latest = ruleConfigRef.current;
         updateRuleConfig({
           ...latest,
@@ -133,37 +143,49 @@ export function useAlerts() {
     return "local";
   }, [updateRuleConfig]);
 
-  const dispatchFiring = useCallback(async (firing: RuleFiring) => {
+  /** App channel only: desktop notifier when available, in-app toast
+   * otherwise (#171). Records the attempt under the channel actually used. */
+  const deliverApp = useCallback(async (firing: RuleFiring): Promise<"desktop" | "toast"> => {
     const severity = firing.severity === "critical" ? "critical" : firing.severity === "warning" ? "warning" : "info";
-    // Desktop notifier when available, in-app toast otherwise (#171).
     const channel = await sendNotification(`Network scan alert (${firing.severity})`, firing.message, severity);
     setDeliveries((prev) => {
       const next = recordAttempt(prev, firing, channel, `app://scan/${firing.ip}`, { ok: true }, Date.now());
       saveDeliveryLog(next);
       return next;
     });
-    // Issue #171 webhook channel: generic JSON POST when the user configured a
-    // URL. Failures land in the delivery history (redacted target, retryable).
+    return channel;
+  }, []);
+
+  /** Webhook channel only (#171): generic JSON POST to the configured URL.
+   * Failures land in the delivery history (redacted target, retryable).
+   * The caller decides whether the channel is enabled/configured. */
+  const deliverWebhook = useCallback(async (firing: RuleFiring, ch: ChannelConfig): Promise<{ ok: boolean; error?: string }> => {
+    let ok = false;
+    let error: string | undefined;
+    try {
+      const r = ch.webhookUrlInKeyring
+        ? await notifyWebhookStored(buildWebhookPayload(firing))
+        : await notifyWebhook(ch.webhookUrl ?? "", buildWebhookPayload(firing));
+      ok = r.ok;
+      if (!ok) error = `webhook returned HTTP ${r.status}`;
+    } catch (e) {
+      error = e instanceof Error ? e.message : "webhook delivery failed";
+    }
+    setDeliveries((prev) => {
+      const next = recordAttempt(prev, firing, "webhook", webhookDisplayTarget(ch), { ok, error }, Date.now());
+      saveDeliveryLog(next);
+      return next;
+    });
+    return { ok, error };
+  }, []);
+
+  const dispatchFiring = useCallback(async (firing: RuleFiring) => {
+    await deliverApp(firing);
     const ch = ruleConfigRef.current.channels;
     if (ch.webhookEnabled && webhookConfigured(ch)) {
-      let ok = false;
-      let error: string | undefined;
-      try {
-        const r = ch.webhookUrlInKeyring
-          ? await notifyWebhookStored(buildWebhookPayload(firing))
-          : await notifyWebhook(ch.webhookUrl ?? "", buildWebhookPayload(firing));
-        ok = r.ok;
-        if (!ok) error = `webhook returned HTTP ${r.status}`;
-      } catch (e) {
-        error = e instanceof Error ? e.message : "webhook delivery failed";
-      }
-      setDeliveries((prev) => {
-        const next = recordAttempt(prev, firing, "webhook", webhookDisplayTarget(ch), { ok, error }, Date.now());
-        saveDeliveryLog(next);
-        return next;
-      });
+      await deliverWebhook(firing, ch);
     }
-  }, []);
+  }, [deliverApp, deliverWebhook]);
 
   /** Test-notification action (issue #171): fire one synthetic delivery per rule. */
   const testRule = useCallback(async (rule: AlertRule) => {
@@ -204,36 +226,47 @@ export function useAlerts() {
       message: "Test notification — network-scanner-ui webhook channel check",
       timestamp: Date.now(),
     };
-    let ok = false;
-    let error: string | undefined;
-    try {
-      const r = ch.webhookUrlInKeyring
-        ? await notifyWebhookStored(buildWebhookPayload(firing))
-        : await notifyWebhook(ch.webhookUrl ?? "", buildWebhookPayload(firing));
-      ok = r.ok;
-      if (!ok) error = `webhook returned HTTP ${r.status}`;
-    } catch (e) {
-      error = e instanceof Error ? e.message : "webhook delivery failed";
+    await deliverWebhook(firing, ch);
+  }, [deliverWebhook]);
+
+  /** Retry a failed/retrying delivery on its own channel only (issue #214):
+   * a webhook retry never re-sends the app notification and vice versa. The
+   * firing key is preserved, so the same history record is updated. If the
+   * webhook was removed/disabled since the failure, nothing is sent and the
+   * user is told why instead of another channel firing silently. */
+  const retryDelivery = useCallback(async (record: DeliveryRecord) => {
+    const ch = ruleConfigRef.current.channels;
+    const outcome = await retryDeliveryChannel(record, ch, {
+      // Raw senders: retryDeliveryChannel routes to exactly one of them, and
+      // the outcome is recorded here once, for the selected channel only.
+      sendApp: async (firing) => {
+        const severity = firing.severity === "critical" ? "critical" : firing.severity === "warning" ? "warning" : "info";
+        return sendNotification(`Network scan alert (${firing.severity})`, firing.message, severity);
+      },
+      sendWebhook: async (firing) => {
+        try {
+          const r = ch.webhookUrlInKeyring
+            ? await notifyWebhookStored(buildWebhookPayload(firing))
+            : await notifyWebhook(ch.webhookUrl ?? "", buildWebhookPayload(firing));
+          return r.ok ? { ok: true } : { ok: false, error: `webhook returned HTTP ${r.status}` };
+        } catch (e) {
+          return { ok: false, error: e instanceof Error ? e.message : "webhook delivery failed" };
+        }
+      },
+    }, Date.now());
+    if (outcome.kind === "not-retryable") {
+      toastStore.push("Retry not possible", `This delivery cannot be retried: ${outcome.reason}.`, "warning");
+      return outcome;
     }
     setDeliveries((prev) => {
-      const next = recordAttempt(prev, firing, "webhook", webhookDisplayTarget(ch), { ok, error }, Date.now());
+      const next = outcome.kind === "app"
+        ? recordAttempt(prev, outcome.firing, outcome.channel, `app://scan/${outcome.firing.ip}`, { ok: true }, Date.now())
+        : recordAttempt(prev, outcome.firing, "webhook", webhookDisplayTarget(ch), { ok: outcome.ok, error: outcome.error }, Date.now());
       saveDeliveryLog(next);
       return next;
     });
+    return outcome;
   }, []);
-  /** Retry a failed/retrying delivery without spamming: dedup key updates the same record. */
-  const retryDelivery = useCallback(async (record: DeliveryRecord) => {
-    const firing: RuleFiring = {
-      key: record.firingKey,
-      ruleId: record.firingKey.split("|")[0] ?? "",
-      severity: "warning",
-      ip: record.target.replace("app://scan/", ""),
-      kind: "scope",
-      message: `Retry of delivery ${record.firingKey}`,
-      timestamp: Date.now(),
-    };
-    await dispatchFiring(firing);
-  }, [dispatchFiring]);
 
   const updateRules = useCallback((rules: AlertRules) => {
     setAlertRules(rules);

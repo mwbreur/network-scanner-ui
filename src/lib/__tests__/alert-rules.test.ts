@@ -21,6 +21,9 @@ import {
   buildWebhookPayload,
   recordAttempt,
   retryableDeliveries,
+  retryDeliveryChannel,
+  createSerialQueue,
+  MAX_DELIVERY_ATTEMPTS,
   DEFAULT_RULES,
   type AlertRule,
   type AlertTarget,
@@ -228,4 +231,120 @@ test("webhookHostOf returns origin only (#209)", () => {
   assert.equal(webhookHostOf("https://hooks.example.com:8443/a/b?x=1"), "https://hooks.example.com:8443");
   assert.equal(webhookHostOf(undefined), undefined);
   assert.equal(webhookHostOf("not a url"), undefined);
+});
+
+// ---- issue #214: retry only the selected channel ----
+
+function deliveryRecord(overrides: Partial<DeliveryRecord> = {}): DeliveryRecord {
+  return {
+    id: "dl-r|missed-scans|1.2.3.4-webhook",
+    firingKey: "r|missed-scans|1.2.3.4",
+    channel: "webhook",
+    target: "https://hooks.example.com/api",
+    status: "retrying",
+    attempts: 1,
+    lastAttemptAt: 100,
+    error: "webhook returned HTTP 500",
+    ...overrides,
+  };
+}
+
+test("webhook retry sends only the webhook, never the app notification (#214)", async () => {
+  const calls: string[] = [];
+  const outcome = await retryDeliveryChannel(
+    deliveryRecord(),
+    { webhookEnabled: true, webhookUrlInKeyring: true, webhookHost: "https://hooks.example.com" },
+    {
+      sendApp: async () => { calls.push("app"); return "toast"; },
+      sendWebhook: async (firing) => { calls.push(`webhook:${firing.key}:${firing.ip}`); return { ok: true }; },
+    },
+    5000,
+  );
+  assert.deepEqual(calls, ["webhook:r|missed-scans|1.2.3.4:1.2.3.4"]);
+  assert.equal(outcome.kind, "webhook");
+});
+
+test("app-channel retry sends only the app notification, never the webhook (#214)", async () => {
+  for (const channel of ["desktop", "toast"] as const) {
+    const calls: string[] = [];
+    const outcome = await retryDeliveryChannel(
+      deliveryRecord({ channel, target: "app://scan/1.2.3.4" }),
+      { webhookEnabled: true, webhookUrl: "https://hooks.example.com/x" },
+      {
+        sendApp: async () => { calls.push("app"); return channel; },
+        sendWebhook: async () => { calls.push("webhook"); return { ok: true }; },
+      },
+      5000,
+    );
+    assert.deepEqual(calls, ["app"]);
+    assert.equal(outcome.kind, "app");
+    if (outcome.kind === "app") assert.equal(outcome.firing.key, "r|missed-scans|1.2.3.4");
+  }
+});
+
+test("webhook retry is not-retryable when the webhook was removed or disabled (#214)", async () => {
+  const calls: string[] = [];
+  const senders = {
+    sendApp: async () => { calls.push("app"); return "toast" as const; },
+    sendWebhook: async () => { calls.push("webhook"); return { ok: true }; },
+  };
+  for (const channels of [
+    { webhookEnabled: false, webhookUrlInKeyring: true },
+    { webhookEnabled: true },
+    { webhookEnabled: false },
+  ]) {
+    const outcome = await retryDeliveryChannel(deliveryRecord(), channels, senders, 5000);
+    assert.equal(outcome.kind, "not-retryable");
+  }
+  assert.deepEqual(calls, []); // nothing sent on any channel
+});
+
+test("retry respects the attempt limit (#214)", async () => {
+  const calls: string[] = [];
+  const outcome = await retryDeliveryChannel(
+    deliveryRecord({ attempts: MAX_DELIVERY_ATTEMPTS, status: "failed" }),
+    { webhookEnabled: true, webhookUrl: "https://hooks.example.com/x" },
+    {
+      sendApp: async () => { calls.push("app"); return "toast"; },
+      sendWebhook: async () => { calls.push("webhook"); return { ok: true }; },
+    },
+    5000,
+  );
+  assert.equal(outcome.kind, "not-retryable");
+  assert.deepEqual(calls, []);
+});
+
+// ---- issue #215: serialized webhook credential-store writes ----
+
+test("serial queue applies writes in enqueue order; last user action wins (#215)", async () => {
+  const enqueue = createSerialQueue();
+  let stored: string | null = null;
+  const order: string[] = [];
+  const write = (value: string | null, delayMs: number) => async () => {
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    stored = value;
+    order.push(String(value));
+    return value;
+  };
+  // Legacy migration starts first but is slow; the user save and then a
+  // clear are enqueued while it is still pending. Without serialization the
+  // migration would land last and resurrect the old URL.
+  const migration = enqueue(write("https://old.example.com/legacy", 30));
+  const save = enqueue(write("https://new.example.com/user", 0));
+  const clear = enqueue(write(null, 0));
+  await Promise.all([migration, save, clear]);
+  assert.deepEqual(order, ["https://old.example.com/legacy", "https://new.example.com/user", "null"]);
+  assert.equal(stored, null);
+});
+
+test("serial queue: a failed write does not block later writes (#215)", async () => {
+  const enqueue = createSerialQueue();
+  const order: string[] = [];
+  const failing = enqueue(async () => { order.push("migration"); throw new Error("store unavailable"); });
+  const save = enqueue(async () => { order.push("save"); return "saved"; });
+  let rejected = false;
+  try { await failing; } catch { rejected = true; }
+  assert.ok(rejected);
+  assert.equal(await save, "saved");
+  assert.deepEqual(order, ["migration", "save"]);
 });
