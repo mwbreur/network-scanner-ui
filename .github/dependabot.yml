@@ -10,3 +10,23 @@ updates:
     commit-message:
       prefix: "ci"
       include: "scope"
+  # Frontend dependencies: grouped minor/patch so updates arrive as one
+  # reviewable PR; majors stay separate. Previously only workflow actions
+  # were covered, so npm advisories had no automated path in.
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+  # Rust dependencies (Tauri backend), same grouping.
+  - package-ecosystem: "cargo"
+    directory: "/src-tauri"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
